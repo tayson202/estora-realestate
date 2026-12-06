@@ -85,3 +85,13 @@ export const useToastStore = create<ToastState>((set) => ({
   },
   dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
 }));
+
+interface IntroState {
+  replayRequested: number;
+  requestReplay: () => void;
+}
+
+export const useIntroStore = create<IntroState>((set) => ({
+  replayRequested: 0,
+  requestReplay: () => set((s) => ({ replayRequested: s.replayRequested + 1 })),
+}));

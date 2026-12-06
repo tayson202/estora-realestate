@@ -6,11 +6,11 @@ import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { motion } from 'framer-motion';
-import { ArrowRight, Building2, MapPin, Search, ShieldCheck, Sparkles } from 'lucide-react';
+import { ArrowRight, Building2, Film, MapPin, Search, ShieldCheck, Sparkles } from 'lucide-react';
 import { formatEGP } from '@estora/design-system';
 import { estoraApi } from '@/lib/api';
 import { useT } from '@/lib/i18n';
-import { useLocaleStore } from '@/lib/stores';
+import { useIntroStore, useLocaleStore } from '@/lib/stores';
 import { CinematicIntro } from '@/components/motion/CinematicIntro';
 import { MagneticWrapper } from '@/components/motion/MagneticButton';
 import { ScrollClipReveal } from '@/components/motion/ScrollReveal';
@@ -25,6 +25,7 @@ import { EstoraBadge, EstoraButton, PropertyCardSkeleton } from '@/components/ui
 export default function HomePage() {
   const router = useRouter();
   const locale = useLocaleStore((s) => s.locale);
+  const requestReplay = useIntroStore((s) => s.requestReplay);
   const t = useT(locale);
 
   const [purpose, setPurpose] = useState<'buy' | 'rent' | 'commercial'>('buy');
@@ -132,6 +133,14 @@ export default function HomePage() {
                 <Sparkles className="h-4 w-4 text-muted-gold" />
                 {t.hero.aiBtn}
               </Link>
+              <button
+                type="button"
+                onClick={requestReplay}
+                className="inline-flex items-center gap-2 border border-warm-ivory/20 bg-transparent px-5 py-3.5 text-xs font-semibold uppercase tracking-[0.16em] text-warm-ivory/80 transition-colors hover:border-muted-gold hover:text-muted-gold cursor-pointer"
+              >
+                <Film className="h-4 w-4 text-muted-gold" />
+                {locale === 'ar' ? 'إعادة عرض الفيلم المعماري' : 'Replay Film'}
+              </button>
             </div>
           </motion.div>
         </div>
