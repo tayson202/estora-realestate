@@ -1,0 +1,53 @@
+/* ESTORA — Modern Luxury Editorial Theme Tokens */
+
+:root {
+  --estora-warm-ivory: #F6F3ED;
+  --estora-soft-white: #FFFFFF;
+  --estora-charcoal: #22221F;
+  --estora-deep-black: #141412;
+  --estora-muted-gold: #B69A62;
+  --estora-on-muted-gold: #141412;
+  --estora-warm-gray: #89867F;
+  --estora-border-sand: #E7E2D8;
+  --estora-gold-tint: #FFEFD5;
+  --estora-gold-deep: #725B29;
+  --estora-success: #3B5E49;
+  --estora-error: #BA1A1A;
+
+  --estora-surface: #F6F3ED;
+  --estora-surface-container: #FFFFFF;
+  --estora-surface-low: #F3F0EA;
+  --estora-surface-high: #E7E2D8;
+  --estora-on-surface: #22221F;
+  --estora-on-surface-variant: #5F5E5A;
+  --estora-outline: #E7E2D8;
+  --estora-outline-variant: #C9C6C1;
+
+  --estora-shadow-floating: 0 24px 64px -16px rgba(20, 20, 18, 0.12);
+  --estora-ease-cinematic: cubic-bezier(0.16, 1, 0.3, 1);
+  --estora-ease-micro: cubic-bezier(0.2, 0, 0, 1);
+}
+
+.estora-dark-stage {
+  --estora-surface: #141412;
+  --estora-surface-container: #22221F;
+  --estora-surface-low: #1C1C19;
+  --estora-surface-high: #31302D;
+  --estora-on-surface: #F6F3ED;
+  --estora-on-surface-variant: #ADABA6;
+  --estora-outline: #31302D;
+  --estora-outline-variant: #474743;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
