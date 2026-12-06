@@ -2,17 +2,48 @@
 
 import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
-import { Sky } from 'three/examples/jsm/objects/Sky.js';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import gsap from 'gsap';
 import { createArchitecturalTextures } from './proceduralTextures';
 
 export interface SceneStageInfo {
   sceneIndex: number; // 0..5
   progress: number; // 0..1
+}
+
+function buildSkyEnvScene(zenithHex: string, horizonHex: string, groundHex: string): THREE.Scene {
+  const envScene = new THREE.Scene();
+  const skyGeo = new THREE.SphereGeometry(50, 24, 16);
+  const skyMat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    uniforms: {
+      uTop: { value: new THREE.Color(zenithHex) },
+      uHorizon: { value: new THREE.Color(horizonHex) },
+      uBottom: { value: new THREE.Color(groundHex) },
+    },
+    vertexShader: `
+      varying vec3 vWorldPos;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uTop;
+      uniform vec3 uHorizon;
+      uniform vec3 uBottom;
+      varying vec3 vWorldPos;
+      void main() {
+        float h = normalize(vWorldPos).y;
+        vec3 col = h >= 0.0
+          ? mix(uHorizon, uTop, pow(h, 0.55))
+          : mix(uHorizon, uBottom, pow(-h, 0.5));
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  });
+  envScene.add(new THREE.Mesh(skyGeo, skyMat));
+  return envScene;
 }
 
 export function ArchitecturalSceneCanvas({
@@ -44,11 +75,12 @@ export function ArchitecturalSceneCanvas({
         powerPreference: 'high-performance',
       });
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 2));
-      renderer.setSize(container.clientWidth, container.clientHeight);
+      renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
       renderer.shadowMap.enabled = true;
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 0.92;
+      renderer.toneMappingExposure = 1.05;
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
       container.appendChild(renderer.domElement);
     } catch {
       onWebGLUnavailable();
@@ -59,66 +91,76 @@ export function ArchitecturalSceneCanvas({
     const textures = createArchitecturalTextures();
 
     const scene = new THREE.Scene();
-    scene.fog = new THREE.FogExp2('#1c1915', 0.0052);
+    scene.fog = new THREE.FogExp2('#c6b8a3', 0.0045);
 
-    const camera = new THREE.PerspectiveCamera(
-      38,
-      container.clientWidth / container.clientHeight,
-      0.25,
-      360,
-    );
-    camera.position.set(42, 28, 46);
+    const width = container.clientWidth || window.innerWidth;
+    const height = container.clientHeight || window.innerHeight;
+    const camera = new THREE.PerspectiveCamera(38, width / height, 0.25, 360);
+    camera.position.set(42, 26, 44);
     const cameraTarget = new THREE.Vector3(0, 1.5, 0);
 
-    // ─── PHYSICALLY-BASED ATMOSPHERIC SKY + IBL REFLECTIONS ───────────────────
-    const sky = new Sky();
-    sky.scale.setScalar(400);
-    scene.add(sky);
-
-    const skyUniforms = sky.material.uniforms;
-    skyUniforms['turbidity'].value = 6.5;
-    skyUniforms['rayleigh'].value = 1.65;
-    skyUniforms['mieCoefficient'].value = 0.0045;
-    skyUniforms['mieDirectionalG'].value = 0.84;
-
-    const sunVec = new THREE.Vector3();
-    const pmremGenerator = new THREE.PMREMGenerator(renderer);
-    pmremGenerator.compileEquirectangularShader();
-    let envRT: THREE.WebGLRenderTarget | null = null;
-
-    const updateSkyAndEnv = (elevationDeg: number, azimuthDeg: number, rebuildEnv: boolean) => {
-      const phi = THREE.MathUtils.degToRad(90 - elevationDeg);
-      const theta = THREE.MathUtils.degToRad(azimuthDeg);
-      sunVec.setFromSphericalCoords(1, phi, theta);
-      skyUniforms['sunPosition'].value.copy(sunVec);
-      if (rebuildEnv) {
-        envRT?.dispose();
-        envRT = pmremGenerator.fromScene(sky as unknown as THREE.Scene, 0.04);
-        scene.environment = envRT.texture;
-      }
+    // ─── SAFE CLAMPED ATMOSPHERIC SKY DOME + PMREM ENVIRONMENT ─────────────────
+    const skyUniforms = {
+      uZenith: { value: new THREE.Color('#6c86a3') },
+      uHorizon: { value: new THREE.Color('#e2d2bc') },
+      uSunGlow: { value: new THREE.Color('#ffcf87') },
+      uSunDir: { value: new THREE.Vector3(0.6, 0.45, 0.5).normalize() },
+      uDarkness: { value: 1.0 }, // 1=dark intro start -> 0=lit
     };
-    updateSkyAndEnv(28, 138, true);
-
-    // ─── POST-PROCESSING PIPELINE (STUDIO BLOOM + ACES OUTPUT) ────────────────
-    const composer = new EffectComposer(renderer);
-    const renderPass = new RenderPass(scene, camera);
-    composer.addPass(renderPass);
-
-    const bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(container.clientWidth, container.clientHeight),
-      isMobile ? 0.22 : 0.34,
-      0.55,
-      0.86,
+    const skyDome = new THREE.Mesh(
+      new THREE.SphereGeometry(220, 32, 20),
+      new THREE.ShaderMaterial({
+        side: THREE.BackSide,
+        depthWrite: false,
+        uniforms: skyUniforms,
+        vertexShader: `
+          varying vec3 vDir;
+          void main() {
+            vDir = normalize(position);
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          uniform vec3 uZenith;
+          uniform vec3 uHorizon;
+          uniform vec3 uSunGlow;
+          uniform vec3 uSunDir;
+          uniform float uDarkness;
+          varying vec3 vDir;
+          void main() {
+            float h = clamp(vDir.y, 0.0, 1.0);
+            vec3 base = mix(uHorizon, uZenith, pow(h, 0.55));
+            float sunAmt = max(dot(normalize(vDir), normalize(uSunDir)), 0.0);
+            vec3 col = base + uSunGlow * (pow(sunAmt, 14.0) * 0.42 + pow(sunAmt, 90.0) * 0.65);
+            col = mix(col, vec3(0.035, 0.035, 0.03), uDarkness);
+            gl_FragColor = vec4(col, 1.0);
+          }
+        `,
+      }),
     );
-    composer.addPass(bloomPass);
-    composer.addPass(new OutputPass());
+    scene.add(skyDome);
+
+    // Proper Scene passed to PMREMGenerator for crisp metallic/glass reflections
+    let pmremGenerator: THREE.PMREMGenerator | null = null;
+    let dayEnvRT: THREE.WebGLRenderTarget | null = null;
+    let duskEnvRT: THREE.WebGLRenderTarget | null = null;
+    try {
+      pmremGenerator = new THREE.PMREMGenerator(renderer);
+      const dayEnvScene = buildSkyEnvScene('#7c96b2', '#eadcc7', '#4a4034');
+      dayEnvRT = pmremGenerator.fromScene(dayEnvScene, 0.04);
+      const duskEnvScene = buildSkyEnvScene('#1a2030', '#c77f46', '#211c17');
+      duskEnvRT = pmremGenerator.fromScene(duskEnvScene, 0.04);
+      scene.environment = dayEnvRT.texture;
+    } catch {
+      // Fallback safely if PMREM not supported on host GPU
+    }
 
     // ─── LIGHTING ──────────────────────────────────────────────────────────────
-    const hemiLight = new THREE.HemisphereLight('#f6efe3', '#453b30', 0.45);
+    const hemiLight = new THREE.HemisphereLight('#f5ecde', '#4f4335', 0.65);
     scene.add(hemiLight);
 
-    const sunLight = new THREE.DirectionalLight('#fff0d4', 2.6);
-    sunLight.position.copy(sunVec).multiplyScalar(60);
+    const sunLight = new THREE.DirectionalLight('#fff0d4', 2.4);
+    sunLight.position.set(34, 28, 26);
     sunLight.castShadow = true;
     const shadowSize = isMobile ? 1024 : 2048;
     sunLight.shadow.mapSize.set(shadowSize, shadowSize);
@@ -128,26 +170,26 @@ export function ArchitecturalSceneCanvas({
     sunLight.shadow.camera.right = 32;
     sunLight.shadow.camera.top = 32;
     sunLight.shadow.camera.bottom = -32;
-    sunLight.shadow.bias = -0.0004;
+    sunLight.shadow.bias = -0.0005;
     scene.add(sunLight);
 
-    // Scene 01 Golden Sweep
-    const sweepLight = new THREE.SpotLight('#e5be6d', 0, 110, Math.PI / 6, 0.75, 1.1);
-    sweepLight.position.set(-36, 20, 20);
+    // Golden light sweep for Scene 01
+    const sweepLight = new THREE.SpotLight('#e5be6d', 0, 120, Math.PI / 5, 0.7, 1.1);
+    sweepLight.position.set(-34, 20, 18);
     sweepLight.target.position.set(0, 0, 0);
     scene.add(sweepLight, sweepLight.target);
 
-    // Warm Architectural Interior & Landscape Point Lights
-    const interiorGlow = new THREE.PointLight('#ffbf6b', 0, 26, 1.4);
-    interiorGlow.position.set(0, 6.0, 0.5);
-    scene.add(interiorGlow);
+    // Architectural interior, cantilever & pool lights
+    const mainInteriorLight = new THREE.PointLight('#ffbf6b', 0, 26, 1.4);
+    mainInteriorLight.position.set(-2.5, 2.6, 2.5);
+    scene.add(mainInteriorLight);
 
-    const lobbyGlow = new THREE.PointLight('#ffd08a', 0, 18, 1.5);
-    lobbyGlow.position.set(0, 2.2, 6.2);
-    scene.add(lobbyGlow);
+    const upperInteriorLight = new THREE.PointLight('#ffca7a', 0, 22, 1.4);
+    upperInteriorLight.position.set(4.5, 6.2, 4.0);
+    scene.add(upperInteriorLight);
 
-    const poolGlow = new THREE.PointLight('#4dd4d9', 0, 16, 1.7);
-    poolGlow.position.set(4.5, 0.9, 9.6);
+    const poolGlow = new THREE.PointLight('#4dd4d9', 0, 16, 1.6);
+    poolGlow.position.set(-2.8, 0.9, 6.8);
     scene.add(poolGlow);
 
     // ─── STUDIO PBR MATERIALS ──────────────────────────────────────────────────
@@ -155,25 +197,25 @@ export function ArchitecturalSceneCanvas({
       map: textures.soil,
       bumpMap: textures.soilBump,
       bumpScale: 0.14,
-      roughness: 0.95,
+      roughness: 0.94,
       metalness: 0.02,
     });
     const concreteMat = new THREE.MeshStandardMaterial({
       map: textures.concrete,
       bumpMap: textures.concreteBump,
       bumpScale: 0.06,
-      roughness: 0.82,
+      roughness: 0.84,
       metalness: 0.05,
     });
     const rebarMat = new THREE.MeshStandardMaterial({
-      color: '#4e3528',
+      color: '#5a3d2e',
       roughness: 0.42,
       metalness: 0.85,
     });
     const travertineMat = new THREE.MeshStandardMaterial({
       map: textures.travertine,
       bumpMap: textures.travertineBump,
-      bumpScale: 0.04,
+      bumpScale: 0.045,
       roughness: 0.46,
       metalness: 0.03,
       envMapIntensity: 0.75,
@@ -182,32 +224,32 @@ export function ArchitecturalSceneCanvas({
     });
     const walnutMat = new THREE.MeshStandardMaterial({
       map: textures.walnut,
-      roughness: 0.55,
+      roughness: 0.56,
       metalness: 0.05,
       transparent: true,
       opacity: 0,
     });
     const bronzeMat = new THREE.MeshStandardMaterial({
-      color: '#2e271e',
-      roughness: 0.26,
+      color: '#2c251c',
+      roughness: 0.25,
       metalness: 0.88,
-      envMapIntensity: 1.35,
+      envMapIntensity: 1.3,
       transparent: true,
       opacity: 0,
     });
     const glassMat = new THREE.MeshPhysicalMaterial({
-      color: '#d8e7ec',
+      color: '#cde0e6',
       roughness: 0.05,
       metalness: 0.08,
-      reflectivity: 0.96,
+      reflectivity: 0.95,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.04,
-      envMapIntensity: 1.8,
+      clearcoatRoughness: 0.05,
+      envMapIntensity: 1.6,
       transparent: true,
       opacity: 0,
     });
     const ledCoveMat = new THREE.MeshStandardMaterial({
-      color: '#ffe8b8',
+      color: '#ffebbf',
       emissive: '#ffbe63',
       emissiveIntensity: 0,
       roughness: 0.2,
@@ -215,10 +257,10 @@ export function ArchitecturalSceneCanvas({
       opacity: 0,
     });
     const interiorRoomMat = new THREE.MeshStandardMaterial({
-      color: '#ffdfaa',
-      emissive: '#e69d45',
+      color: '#ffe0ad',
+      emissive: '#e0963f',
       emissiveIntensity: 0,
-      roughness: 0.5,
+      roughness: 0.45,
       transparent: true,
       opacity: 0,
     });
@@ -230,12 +272,12 @@ export function ArchitecturalSceneCanvas({
       opacity: 0,
     });
     const craneGoldMat = new THREE.MeshStandardMaterial({
-      color: '#a88c55',
+      color: '#b69a62',
       roughness: 0.36,
-      metalness: 0.72,
+      metalness: 0.7,
     });
     const grassMat = new THREE.MeshStandardMaterial({
-      color: '#344d31',
+      color: '#344f30',
       bumpMap: textures.soilBump,
       bumpScale: 0.05,
       roughness: 0.9,
@@ -243,19 +285,19 @@ export function ArchitecturalSceneCanvas({
       opacity: 0,
     });
     const waterMat = new THREE.MeshPhysicalMaterial({
-      color: '#226d75',
+      color: '#236e76',
       normalMap: textures.waterNormal,
       normalScale: new THREE.Vector2(0.35, 0.35),
-      roughness: 0.04,
+      roughness: 0.05,
       metalness: 0.12,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.03,
-      envMapIntensity: 2.0,
+      clearcoatRoughness: 0.04,
+      envMapIntensity: 1.8,
       transparent: true,
       opacity: 0,
     });
 
-    // ─── SCENE 01: CONTOURED DESERT TERRAIN, BOULEVARDS & CAIRO SKYLINE ───────
+    // ─── SCENE 01: CONTOURED DESERT TERRAIN, BOULEVARDS & SKYLINE ──────────────
     const envGroup = new THREE.Group();
     scene.add(envGroup);
 
@@ -266,69 +308,71 @@ export function ArchitecturalSceneCanvas({
       const vx = posAttr.getX(i);
       const vz = posAttr.getZ(i);
       const dist = Math.hypot(vx, vz);
-      // Keep central building & boulevard zone flat, gently undulate outer desert dunes
-      const fade = Math.min(1, Math.max(0, (dist - 28) / 35));
-      const height =
+      const fade = Math.min(1, Math.max(0, (dist - 30) / 35));
+      const h =
         fade *
         (Math.sin(vx * 0.05) * Math.cos(vz * 0.04) * 2.8 +
           Math.sin(vx * 0.11 + vz * 0.08) * 1.1);
-      posAttr.setY(i, height - 0.06);
+      posAttr.setY(i, h - 0.06);
     }
     terrainGeo.computeVertexNormals();
     const outerTerrain = new THREE.Mesh(terrainGeo, soilMat);
     outerTerrain.receiveShadow = true;
     envGroup.add(outerTerrain);
 
-    // Asphalt Boulevards & Granite Curbstones
     const roadMat = new THREE.MeshStandardMaterial({ map: textures.asphalt, roughness: 0.85 });
-    const curbMat = new THREE.MeshStandardMaterial({ color: '#aba396', roughness: 0.78 });
+    const curbMat = new THREE.MeshStandardMaterial({ color: '#b4ac9e', roughness: 0.78 });
 
-    const roadFront = new THREE.Mesh(new THREE.BoxGeometry(100, 0.14, 6.8), roadMat);
-    roadFront.position.set(0, 0.01, 19.5);
+    const roadFront = new THREE.Mesh(new THREE.BoxGeometry(260, 0.14, 7.2), roadMat);
+    roadFront.position.set(0, 0.01, 20.5);
     roadFront.receiveShadow = true;
-    const curbFront = new THREE.Mesh(new THREE.BoxGeometry(100, 0.24, 0.35), curbMat);
-    curbFront.position.set(0, 0.06, 16.0);
+    const curbFront = new THREE.Mesh(new THREE.BoxGeometry(260, 0.24, 0.35), curbMat);
+    curbFront.position.set(0, 0.06, 16.8);
     envGroup.add(roadFront, curbFront);
 
-    const roadSide = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.14, 100), roadMat);
-    roadSide.position.set(-22.5, 0.01, 0);
+    const roadSide = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.14, 260), roadMat);
+    roadSide.position.set(-23.5, 0.01, 0);
     roadSide.receiveShadow = true;
-    const curbSide = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.24, 100), curbMat);
-    curbSide.position.set(-19.0, 0.06, 0);
+    const curbSide = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.24, 260), curbMat);
+    curbSide.position.set(-19.8, 0.06, 0);
     envGroup.add(roadSide, curbSide);
 
-    const dashMat = new THREE.MeshStandardMaterial({ color: '#ddd6c7', roughness: 0.7 });
-    for (let x = -42; x <= 42; x += 5) {
+    const dashMat = new THREE.MeshStandardMaterial({ color: '#ded7c8', roughness: 0.7 });
+    for (let x = -110; x <= 110; x += 5) {
       const dash = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.16, 0.14), dashMat);
-      dash.position.set(x, 0.02, 19.5);
+      dash.position.set(x, 0.02, 20.5);
+      envGroup.add(dash);
+    }
+    for (let z = -110; z <= 110; z += 5) {
+      const dash = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.16, 2.0), dashMat);
+      dash.position.set(-23.5, 0.02, z);
       envGroup.add(dash);
     }
 
-    // Distant Cairo Architectural Skyline
-    const skylineMat = new THREE.MeshStandardMaterial({ color: '#514b42', roughness: 0.85 });
-    for (let i = 0; i < 32; i++) {
+    const skylineMat = new THREE.MeshStandardMaterial({ color: '#585147', roughness: 0.86 });
+    for (let i = 0; i < 30; i++) {
       const w = 3.5 + ((i * 7) % 6);
-      const h = 7 + ((i * 13) % 24);
+      const h = 7 + ((i * 13) % 22);
       const d = 3.5 + ((i * 5) % 5);
       const tower = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), skylineMat);
-      const angle = (i / 32) * Math.PI * 1.45 - Math.PI * 0.95;
+      const angle = (i / 30) * Math.PI * 1.45 - Math.PI * 0.95;
       const dist = 88 + (i % 5) * 9;
       tower.position.set(Math.cos(angle) * dist, h / 2 - 0.5, Math.sin(angle) * dist);
       envGroup.add(tower);
     }
 
-    // Survey boundary beacons on empty plot (disappear once construction starts)
+    // Survey boundary beacons on empty plot
     const surveyGroup = new THREE.Group();
     const pegMat = new THREE.MeshStandardMaterial({
       color: '#b69a62',
       emissive: '#b69a62',
-      emissiveIntensity: 0.8,
+      emissiveIntensity: 0.85,
     });
     [
-      [-10.5, 0.4, -8.5],
-      [10.5, 0.4, -8.5],
-      [-10.5, 0.4, 8.5],
-      [10.5, 0.4, 8.5],
+      [-12, 0.4, -10],
+      [12, 0.4, -10],
+      [-12, 0.4, 10],
+      [12, 0.4, 10],
     ].forEach(([px, py, pz]) => {
       const peg = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.8, 8), pegMat);
       peg.position.set(px, py, pz);
@@ -336,58 +380,47 @@ export function ArchitecturalSceneCanvas({
     });
     scene.add(surveyGroup);
 
-    // Virgin Topsoil Pad (lowers away into excavation)
-    const virginPlot = new THREE.Mesh(new THREE.BoxGeometry(22, 0.45, 18), soilMat);
+    const virginPlot = new THREE.Mesh(new THREE.BoxGeometry(26, 0.45, 22), soilMat);
     virginPlot.position.set(0, 0.12, 0);
     virginPlot.receiveShadow = true;
     virginPlot.castShadow = true;
     scene.add(virginPlot);
 
-    // ─── SCENE 02: SHORED EXCAVATION PIT, REBAR CAGES & CONCRETE POUR ─────────
+    // ─── SCENE 02: EXCAVATION PIT, SHORING PILES, REBAR & FOUNDATION ─────────
     const excavationGroup = new THREE.Group();
     scene.add(excavationGroup);
 
     const pitFloor = new THREE.Mesh(
-      new THREE.BoxGeometry(19.2, 0.35, 15.2),
+      new THREE.BoxGeometry(23, 0.35, 18.5),
       new THREE.MeshStandardMaterial({ map: textures.soil, color: '#6b5a46', roughness: 0.95 }),
     );
     pitFloor.position.set(0, -1.9, 0);
     pitFloor.receiveShadow = true;
     excavationGroup.add(pitFloor);
 
-    // Secant Concrete Shoring Piles around pit perimeter
-    for (let x = -9.2; x <= 9.2; x += 0.95) {
-      const pileFront = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 2.2, 10), concreteMat);
-      pileFront.position.set(x, -0.85, 7.5);
-      const pileBack = pileFront.clone();
-      pileBack.position.z = -7.5;
-      excavationGroup.add(pileFront, pileBack);
+    for (let x = -11.0; x <= 11.0; x += 1.05) {
+      const pileF = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 2.2, 10), concreteMat);
+      pileF.position.set(x, -0.85, 9.1);
+      const pileB = pileF.clone();
+      pileB.position.z = -9.1;
+      excavationGroup.add(pileF, pileB);
     }
-    for (let z = -6.8; z <= 6.8; z += 0.95) {
-      const pileLeft = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 2.2, 10), concreteMat);
-      pileLeft.position.set(-9.4, -0.85, z);
-      const pileRight = pileLeft.clone();
-      pileRight.position.x = 9.4;
-      excavationGroup.add(pileLeft, pileRight);
+    for (let z = -8.4; z <= 8.4; z += 1.05) {
+      const pileL = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 2.2, 10), concreteMat);
+      pileL.position.set(-11.2, -0.85, z);
+      const pileR = pileL.clone();
+      pileR.position.x = 11.2;
+      excavationGroup.add(pileL, pileR);
     }
-
-    // Steel Waler Beams & Raker Struts bracing the pit
-    const walerMat = new THREE.MeshStandardMaterial({ color: '#45484c', roughness: 0.4, metalness: 0.8 });
-    const walerF = new THREE.Mesh(new THREE.BoxGeometry(19, 0.25, 0.25), walerMat);
-    walerF.position.set(0, -0.45, 7.1);
-    const walerB = walerF.clone();
-    walerB.position.z = -7.1;
-    excavationGroup.add(walerF, walerB);
     excavationGroup.position.y = -2.6;
     excavationGroup.visible = false;
 
-    // Excavated earth berms
     const soilMounds = new THREE.Group();
     [
-      [-14.5, 0.45, -7.5, 2.9, 0.95],
-      [-14.0, 0.4, 7.8, 2.4, 0.85],
+      [-15.8, -0.1, -8.5, 3.4, 0.38],
+      [-15.0, -0.1, 8.8, 2.8, 0.34],
     ].forEach(([x, y, z, r, sy]) => {
-      const mound = new THREE.Mesh(new THREE.ConeGeometry(r, r * 1.4, 12), soilMat);
+      const mound = new THREE.Mesh(new THREE.SphereGeometry(r, 18, 12), soilMat);
       mound.scale.set(1.4, sy, 1.15);
       mound.position.set(x, y, z);
       mound.castShadow = true;
@@ -397,23 +430,22 @@ export function ArchitecturalSceneCanvas({
     soilMounds.visible = false;
     scene.add(soilMounds);
 
-    // Two-Layer Steel Reinforcement Rebar Grid + Column Starter Dowels
+    // Rebar Grid
     const rebarGroup = new THREE.Group();
-    for (let x = -7.8; x <= 7.8; x += 0.9) {
-      const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 12.6, 6), rebarMat);
+    for (let x = -9.8; x <= 9.8; x += 1.0) {
+      const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 16.0, 6), rebarMat);
       bar.rotation.x = Math.PI / 2;
       bar.position.set(x, -1.5, 0);
       rebarGroup.add(bar);
     }
-    for (let z = -5.8; z <= 5.8; z += 0.9) {
-      const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 16.0, 6), rebarMat);
+    for (let z = -7.6; z <= 7.6; z += 1.0) {
+      const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 20.0, 6), rebarMat);
       bar.rotation.z = Math.PI / 2;
       bar.position.set(0, -1.44, z);
       rebarGroup.add(bar);
     }
-    // Vertical starter dowel cages
-    [-6.2, 0, 6.2].forEach((dx) => {
-      [-4.2, 4.2].forEach((dz) => {
+    [-8, -2, 4, 9].forEach((dx) => {
+      [-6, 0, 5].forEach((dz) => {
         for (let k = 0; k < 4; k++) {
           const dowel = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 1.8, 6), rebarMat);
           dowel.position.set(dx + (k % 2 === 0 ? -0.15 : 0.15), -0.65, dz + (k < 2 ? -0.15 : 0.15));
@@ -425,8 +457,8 @@ export function ArchitecturalSceneCanvas({
     rebarGroup.visible = false;
     scene.add(rebarGroup);
 
-    // Poured Foundation Raft Slab + Plinth
-    const foundationSlab = new THREE.Mesh(new THREE.BoxGeometry(17.2, 1.55, 13.4), concreteMat);
+    // Foundation Plinth
+    const foundationSlab = new THREE.Mesh(new THREE.BoxGeometry(21.4, 1.55, 17.0), concreteMat);
     foundationSlab.position.set(0, -0.82, 0);
     foundationSlab.castShadow = true;
     foundationSlab.receiveShadow = true;
@@ -434,42 +466,33 @@ export function ArchitecturalSceneCanvas({
     foundationSlab.visible = false;
     scene.add(foundationSlab);
 
-    // ─── SCENE 03 & 04: CANTILEVERED MODERNIST RESIDENCE ──────────────────────
+    // ─── NEW ARCHITECTURAL STRUCTURE: ICONIC L-SHAPED CANTILEVERED PAVILION ───
+    // Designed as a bold two-wing modern Egyptian estate rather than stacked boxes!
     const structureGroup = new THREE.Group();
     scene.add(structureGroup);
 
-    // Asymmetric cantilevered proportions (offset X creates genuine architectural massing!)
-    const floorSpecs: { w: number; d: number; xOff: number; zOff: number; yBase: number; h: number }[] = [
-      { w: 15.8, d: 11.4, xOff: 0, zOff: 0, yBase: 0, h: 3.1 },
-      { w: 15.2, d: 10.6, xOff: -0.6, zOff: 0.35, yBase: 3.1, h: 2.9 },
-      { w: 14.2, d: 9.8, xOff: 0.85, zOff: 0.5, yBase: 6.0, h: 2.9 },
-      { w: 12.6, d: 8.8, xOff: -0.5, zOff: 0.25, yBase: 8.9, h: 2.85 },
-      { w: 9.2, d: 7.0, xOff: 1.1, zOff: -0.2, yBase: 11.75, h: 2.75 },
-    ];
+    // Helper to build a modular architectural wing (structural concrete + finished envelope)
+    function createArchitecturalWing(cfg: {
+      w: number;
+      d: number;
+      h: number;
+      x: number;
+      y: number;
+      z: number;
+      overhangZ?: number;
+      overhangX?: number;
+      hasUpperDeck?: boolean;
+    }) {
+      const overhangZ = cfg.overhangZ ?? 1.6;
+      const overhangX = cfg.overhangX ?? 1.2;
 
-    interface FloorLevelObjects {
-      columns: THREE.Group;
-      beams: THREE.Group;
-      slab: THREE.Mesh;
-      stairs: THREE.Group;
-      facade: THREE.Group;
-      glass: THREE.Group;
-      interior: THREE.Group;
-    }
-
-    const floorObjects: FloorLevelObjects[] = [];
-
-    floorSpecs.forEach((spec, idx) => {
-      const { w, d, xOff, zOff, yBase, h } = spec;
-
-      // Structural Columns
       const columns = new THREE.Group();
-      const xs = [-w / 2 + 0.5, -w / 6, w / 6, w / 2 - 0.5];
-      const zs = [-d / 2 + 0.5, 0, d / 2 - 0.5];
+      const xs = [-cfg.w / 2 + 0.45, 0, cfg.w / 2 - 0.45];
+      const zs = [-cfg.d / 2 + 0.45, cfg.d / 2 - 0.45];
       xs.forEach((cx) => {
         zs.forEach((cz) => {
-          const col = new THREE.Mesh(new THREE.BoxGeometry(0.38, h, 0.38), concreteMat);
-          col.position.set(xOff + cx, yBase + h / 2, zOff + cz);
+          const col = new THREE.Mesh(new THREE.BoxGeometry(0.42, cfg.h, 0.42), concreteMat);
+          col.position.set(cfg.x + cx, cfg.y + cfg.h / 2, cfg.z + cz);
           col.castShadow = true;
           col.receiveShadow = true;
           columns.add(col);
@@ -479,222 +502,294 @@ export function ArchitecturalSceneCanvas({
       columns.visible = false;
       structureGroup.add(columns);
 
-      // Edge Beams
       const beams = new THREE.Group();
-      const bF = new THREE.Mesh(new THREE.BoxGeometry(w, 0.3, 0.32), concreteMat);
-      bF.position.set(xOff, yBase + h - 0.15, zOff + d / 2 - 0.45);
+      const bF = new THREE.Mesh(new THREE.BoxGeometry(cfg.w, 0.34, 0.36), concreteMat);
+      bF.position.set(cfg.x, cfg.y + cfg.h - 0.17, cfg.z + cfg.d / 2 - 0.45);
       const bB = bF.clone();
-      bB.position.z = zOff - d / 2 + 0.45;
+      bB.position.z = cfg.z - cfg.d / 2 + 0.45;
       beams.add(bF, bB);
       beams.scale.set(0.001, 1, 1);
       beams.visible = false;
       structureGroup.add(beams);
 
-      // Structural Slab
-      const slab = new THREE.Mesh(new THREE.BoxGeometry(w + 1.4, 0.32, d + 1.8), concreteMat);
-      slab.position.set(xOff, yBase + h, zOff + 0.45);
+      const slab = new THREE.Mesh(
+        new THREE.BoxGeometry(cfg.w + overhangX, 0.38, cfg.d + overhangZ),
+        concreteMat,
+      );
+      slab.position.set(cfg.x, cfg.y + cfg.h, cfg.z + overhangZ * 0.25);
       slab.castShadow = true;
       slab.receiveShadow = true;
       slab.scale.set(0.001, 1, 0.001);
       slab.visible = false;
       structureGroup.add(slab);
 
-      // Core Staircase Flights
-      const stairs = new THREE.Group();
-      for (let s = 0; s < 7; s++) {
-        const step = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.2, 0.42), concreteMat);
-        step.position.set(
-          -1.8 + (idx % 2) * 0.5,
-          yBase + 0.2 + s * (h / 7.2),
-          -1.0 + s * 0.34,
-        );
-        stairs.add(step);
-      }
-      stairs.visible = false;
-      structureGroup.add(stairs);
-
-      // Scene 04: Travertine Architectural Cladding, Walnut Soffits, Cove LEDs & Glass Balustrades
+      // Finished Travertine + Walnut Soffit + Glass Curtain Wall + Bronze Mullions + LED Coves
       const facade = new THREE.Group();
-      // Left & Right Sculptural Travertine Wing Walls
-      const wingL = new THREE.Mesh(new THREE.BoxGeometry(0.52, h, d * 0.72), travertineMat);
-      wingL.position.set(xOff - w / 2 + 0.12, yBase + h / 2, zOff - d * 0.08);
-      wingL.castShadow = true;
-      wingL.receiveShadow = true;
-      const wingR = wingL.clone();
-      wingR.position.x = xOff + w / 2 - 0.12;
+      const wallBack = new THREE.Mesh(new THREE.BoxGeometry(cfg.w * 0.65, cfg.h, 0.45), travertineMat);
+      wallBack.position.set(cfg.x - cfg.w * 0.12, cfg.y + cfg.h / 2, cfg.z - cfg.d / 2 + 0.25);
+      wallBack.castShadow = true;
 
-      // Travertine Slab Coping Fascia
-      const fascia = new THREE.Mesh(new THREE.BoxGeometry(w + 1.55, 0.38, d + 1.95), travertineMat);
-      fascia.position.set(xOff, yBase + h, zOff + 0.45);
-      fascia.castShadow = true;
+      const wingSide = new THREE.Mesh(new THREE.BoxGeometry(0.55, cfg.h, cfg.d * 0.85), travertineMat);
+      wingSide.position.set(cfg.x - cfg.w / 2 + 0.2, cfg.y + cfg.h / 2, cfg.z);
+      wingSide.castShadow = true;
 
-      // Warm Walnut Wood Soffit under Cantilevered Terrace
-      const soffit = new THREE.Mesh(new THREE.BoxGeometry(w + 1.2, 0.08, d + 1.6), walnutMat);
-      soffit.position.set(xOff, yBase + h - 0.18, zOff + 0.45);
+      const roofFascia = new THREE.Mesh(
+        new THREE.BoxGeometry(cfg.w + overhangX + 0.2, 0.44, cfg.d + overhangZ + 0.2),
+        travertineMat,
+      );
+      roofFascia.position.set(cfg.x, cfg.y + cfg.h, cfg.z + overhangZ * 0.25);
+      roofFascia.castShadow = true;
 
-      // Recessed Linear Warm LED Strip along Terrace Edge
-      const ledStrip = new THREE.Mesh(new THREE.BoxGeometry(w + 0.8, 0.05, 0.08), ledCoveMat);
-      ledStrip.position.set(xOff, yBase + h - 0.19, zOff + d / 2 + 1.22);
+      const soffit = new THREE.Mesh(
+        new THREE.BoxGeometry(cfg.w + overhangX - 0.1, 0.08, cfg.d + overhangZ - 0.1),
+        walnutMat,
+      );
+      soffit.position.set(cfg.x, cfg.y + cfg.h - 0.22, cfg.z + overhangZ * 0.25);
 
-      // Frameless Glass Terrace Balustrade + Bronze Cap
-      const balGlass = new THREE.Mesh(new THREE.BoxGeometry(w + 1.2, 0.92, 0.06), glassMat);
-      balGlass.position.set(xOff, yBase + h + 0.62, zOff + d / 2 + 1.3);
-      const balCap = new THREE.Mesh(new THREE.BoxGeometry(w + 1.24, 0.06, 0.1), bronzeMat);
-      balCap.position.set(xOff, yBase + h + 1.09, zOff + d / 2 + 1.3);
+      const coveLed = new THREE.Mesh(
+        new THREE.BoxGeometry(cfg.w + overhangX - 0.5, 0.06, 0.1),
+        ledCoveMat,
+      );
+      coveLed.position.set(
+        cfg.x,
+        cfg.y + cfg.h - 0.22,
+        cfg.z + overhangZ * 0.25 + (cfg.d + overhangZ) / 2 - 0.2,
+      );
 
-      facade.add(wingL, wingR, fascia, soffit, ledStrip, balGlass, balCap);
+      facade.add(wallBack, wingSide, roofFascia, soffit, coveLed);
+
+      if (cfg.hasUpperDeck) {
+        const railG = new THREE.Mesh(
+          new THREE.BoxGeometry(cfg.w + overhangX, 0.95, 0.06),
+          glassMat,
+        );
+        railG.position.set(
+          cfg.x,
+          cfg.y + cfg.h + 0.65,
+          cfg.z + overhangZ * 0.25 + (cfg.d + overhangZ) / 2 - 0.1,
+        );
+        const railCap = new THREE.Mesh(
+          new THREE.BoxGeometry(cfg.w + overhangX + 0.06, 0.06, 0.1),
+          bronzeMat,
+        );
+        railCap.position.set(
+          cfg.x,
+          cfg.y + cfg.h + 1.14,
+          cfg.z + overhangZ * 0.25 + (cfg.d + overhangZ) / 2 - 0.1,
+        );
+        facade.add(railG, railCap);
+      }
+
       facade.visible = false;
       structureGroup.add(facade);
 
-      // Curtain Wall Glazing & Anodized Bronze Mullions
+      // Curtain Wall Glazing + Slim Bronze Mullions
       const glass = new THREE.Group();
-      const paneF = new THREE.Mesh(new THREE.BoxGeometry(w - 0.7, h - 0.3, 0.09), glassMat);
-      paneF.position.set(xOff, yBase + h / 2, zOff + d / 2 - 0.25);
-      const paneB = paneF.clone();
-      paneB.position.z = zOff - d / 2 + 0.25;
-      glass.add(paneF, paneB);
+      const paneF = new THREE.Mesh(new THREE.BoxGeometry(cfg.w - 0.8, cfg.h - 0.35, 0.08), glassMat);
+      paneF.position.set(cfg.x, cfg.y + cfg.h / 2, cfg.z + cfg.d / 2 - 0.28);
+      const paneR = new THREE.Mesh(new THREE.BoxGeometry(0.08, cfg.h - 0.35, cfg.d - 0.8), glassMat);
+      paneR.position.set(cfg.x + cfg.w / 2 - 0.28, cfg.y + cfg.h / 2, cfg.z);
+      glass.add(paneF, paneR);
 
-      for (let mx = -w / 2 + 1.2; mx <= w / 2 - 1.2; mx += 2.0) {
-        const mullionF = new THREE.Mesh(new THREE.BoxGeometry(0.09, h - 0.15, 0.18), bronzeMat);
-        mullionF.position.set(xOff + mx, yBase + h / 2, zOff + d / 2 - 0.24);
-        const mullionB = mullionF.clone();
-        mullionB.position.z = zOff - d / 2 + 0.24;
-        glass.add(mullionF, mullionB);
+      for (let mx = -cfg.w / 2 + 1.2; mx <= cfg.w / 2 - 1.2; mx += 2.2) {
+        const mul = new THREE.Mesh(new THREE.BoxGeometry(0.08, cfg.h - 0.2, 0.16), bronzeMat);
+        mul.position.set(cfg.x + mx, cfg.y + cfg.h / 2, cfg.z + cfg.d / 2 - 0.27);
+        glass.add(mul);
       }
       glass.visible = false;
       structureGroup.add(glass);
 
-      // Real Interior Details Visible Behind Glass (Warm Walnut Core + Glowing Ceiling Plane)
+      // Warm Interior Architecture (Hearth Feature Wall + Ambient Core)
       const interior = new THREE.Group();
-      const hearthWall = new THREE.Mesh(new THREE.BoxGeometry(3.6, h - 0.4, 0.45), travertineMat);
-      hearthWall.position.set(xOff + 1.2, yBase + h / 2, zOff - 0.4);
-      const warmCore = new THREE.Mesh(
-        new THREE.BoxGeometry(w - 2.2, h - 0.65, d - 2.2),
+      const hearth = new THREE.Mesh(new THREE.BoxGeometry(3.2, cfg.h - 0.4, 0.55), travertineMat);
+      hearth.position.set(cfg.x + cfg.w * 0.15, cfg.y + cfg.h / 2, cfg.z - cfg.d * 0.1);
+      const coreGlowMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(cfg.w - 2.4, cfg.h - 0.7, cfg.d - 2.4),
         interiorRoomMat,
       );
-      warmCore.position.set(xOff, yBase + h / 2, zOff);
-      interior.add(hearthWall, warmCore);
+      coreGlowMesh.position.set(cfg.x, cfg.y + cfg.h / 2, cfg.z);
+      interior.add(hearth, coreGlowMesh);
       interior.visible = false;
       structureGroup.add(interior);
 
-      floorObjects.push({ columns, beams, slab, stairs, facade, glass, interior });
+      return { columns, beams, slab, facade, glass, interior };
+    }
+
+    // 1. Grand Ground Living Wing (East-West horizontal sweep, double-height presence)
+    const wingGroundMain = createArchitecturalWing({
+      w: 17.5,
+      d: 8.2,
+      h: 3.9,
+      x: -1.5,
+      y: 0,
+      z: -3.2,
+      overhangZ: 2.2,
+      overhangX: 1.8,
+      hasUpperDeck: true,
     });
 
-    // Architectural Rooftop Pergola Louvers & Double-Height Entrance Canopy
+    // 2. Ground North-South Gallery Pavilion (forms L-shape enclosing the courtyard pool)
+    const wingGroundGallery = createArchitecturalWing({
+      w: 7.4,
+      d: 10.6,
+      h: 3.9,
+      x: 5.6,
+      y: 0,
+      z: 2.2,
+      overhangZ: 1.4,
+      overhangX: 1.4,
+      hasUpperDeck: false,
+    });
+
+    // 3. Dramatic Cantilevered Upper Master Suite (projects 4.8m forward over the courtyard!)
+    const wingUpperCantilever = createArchitecturalWing({
+      w: 10.2,
+      d: 13.4,
+      h: 3.5,
+      x: 3.6,
+      y: 3.9,
+      z: 1.6,
+      overhangZ: 2.6,
+      overhangX: 1.8,
+      hasUpperDeck: true,
+    });
+
+    // 4. Elevated Penthouse Sky Lounge Crown
+    const wingSkyCrown = createArchitecturalWing({
+      w: 9.8,
+      d: 6.2,
+      h: 3.1,
+      x: -2.4,
+      y: 7.4,
+      z: -3.4,
+      overhangZ: 2.0,
+      overhangX: 1.6,
+      hasUpperDeck: false,
+    });
+
+    const wings = [wingGroundMain, wingGroundGallery, wingUpperCantilever, wingSkyCrown];
+
+    // Exterior Floating Architectural Staircase connecting Courtyard to Upper Terrace
+    const exteriorStairs = new THREE.Group();
+    for (let s = 0; s < 10; s++) {
+      const tread = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.16, 0.48), concreteMat);
+      tread.position.set(-7.8, 0.25 + s * 0.38, 2.8 - s * 0.42);
+      tread.castShadow = true;
+      exteriorStairs.add(tread);
+    }
+    exteriorStairs.visible = false;
+    structureGroup.add(exteriorStairs);
+
+    // Rooftop Brise-Soleil Pergola Louvers + Sculptural Entrance Colonnade
     const roofCrown = new THREE.Group();
-    for (let px = -3.8; px <= 5.8; px += 0.75) {
+    for (let px = -7.2; px <= 2.4; px += 0.72) {
       const louver = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.24, 7.6), bronzeMat);
-      louver.position.set(px, 14.8, -0.2);
+      louver.position.set(px, 10.72, -3.1);
       louver.castShadow = true;
       roofCrown.add(louver);
     }
-    const entranceCanopy = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.28, 3.6), travertineMat);
-    entranceCanopy.position.set(0, 3.25, 7.2);
-    entranceCanopy.castShadow = true;
-    const canopyLed = new THREE.Mesh(new THREE.BoxGeometry(6.4, 0.05, 0.12), ledCoveMat);
-    canopyLed.position.set(0, 3.09, 8.75);
-    roofCrown.add(entranceCanopy, canopyLed);
+    // Cantilevered Brise-Soleil Pergola over Upper Master Terrace
+    for (let pz = 3.8; pz <= 8.8; pz += 0.7) {
+      const slat = new THREE.Mesh(new THREE.BoxGeometry(9.6, 0.16, 0.12), bronzeMat);
+      slat.position.set(3.6, 7.65, pz);
+      roofCrown.add(slat);
+    }
     roofCrown.visible = false;
     structureGroup.add(roofCrown);
 
-    // ─── DETAILED LATTICE TOWER CRANE & SCAFFOLDING ──────────────────────────
+    // ─── LATTICE TOWER CRANE & SCAFFOLDING ────────────────────────────────────
     const scaffoldingGroup = new THREE.Group();
-    for (let sx = -8.4; sx <= 8.4; sx += 2.4) {
-      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 13.5, 6), steelMat);
-      pole.position.set(sx, 6.7, 6.7);
+    for (let sx = -1.2; sx <= 8.6; sx += 2.4) {
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 8.2, 6), steelMat);
+      pole.position.set(sx, 4.1, 8.8);
       scaffoldingGroup.add(pole);
     }
-    for (let sy = 2.6; sy <= 12.2; sy += 2.9) {
-      const deck = new THREE.Mesh(new THREE.BoxGeometry(17.0, 0.07, 0.65), steelMat);
-      deck.position.set(0, sy, 6.7);
+    for (let sy = 2.6; sy <= 7.2; sy += 2.4) {
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(10.5, 0.07, 0.65), steelMat);
+      deck.position.set(3.7, sy, 8.8);
       scaffoldingGroup.add(deck);
     }
     scaffoldingGroup.visible = false;
     scene.add(scaffoldingGroup);
 
-    // Lattice Truss Tower Crane
     const craneGroup = new THREE.Group();
-    craneGroup.position.set(-12.2, 0, -5.8);
-    // 4 Corner Mast Chords + Diagonal Lattice Bracing
-    const chordOffsets: [number, number][] = [
-      [-0.45, -0.45],
-      [0.45, -0.45],
-      [-0.45, 0.45],
-      [0.45, 0.45],
-    ];
-    chordOffsets.forEach(([ox, oz]) => {
-      const chord = new THREE.Mesh(new THREE.BoxGeometry(0.11, 22.5, 0.11), craneGoldMat);
-      chord.position.set(ox, 11.25, oz);
+    craneGroup.position.set(-12.5, 0, -7.2);
+    [
+      [-0.4, -0.4],
+      [0.4, -0.4],
+      [-0.4, 0.4],
+      [0.4, 0.4],
+    ].forEach(([ox, oz]) => {
+      const chord = new THREE.Mesh(new THREE.BoxGeometry(0.11, 15.5, 0.11), craneGoldMat);
+      chord.position.set(ox, 7.75, oz);
       chord.castShadow = true;
       craneGroup.add(chord);
     });
-    for (let my = 1.5; my < 22; my += 2.0) {
-      const collar = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.09, 1.0), craneGoldMat);
+    for (let my = 1.5; my < 15.2; my += 1.8) {
+      const collar = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.08, 0.92), craneGoldMat);
       collar.position.y = my;
       craneGroup.add(collar);
     }
 
     const craneJibPivot = new THREE.Group();
-    craneJibPivot.position.y = 22.6;
-    // Operator Cab
-    const cab = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1.4, 1.1), craneGoldMat);
-    cab.position.set(0.8, 0.4, 0.8);
-    // Cat-head A-Frame Peak
-    const peak = new THREE.Mesh(new THREE.ConeGeometry(0.6, 3.2, 4), craneGoldMat);
-    peak.position.y = 1.9;
-    // Jib Boom & Counter-Jib
-    const jibBoom = new THREE.Mesh(new THREE.BoxGeometry(20.5, 0.55, 0.65), craneGoldMat);
+    craneJibPivot.position.y = 15.6;
+    const cab = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.2, 1.0), craneGoldMat);
+    cab.position.set(0.7, 0.35, 0.7);
+    const peak = new THREE.Mesh(new THREE.ConeGeometry(0.5, 2.4, 4), craneGoldMat);
+    peak.position.y = 1.45;
+    const jibBoom = new THREE.Mesh(new THREE.BoxGeometry(20.0, 0.5, 0.6), craneGoldMat);
     jibBoom.position.x = 6.8;
     jibBoom.castShadow = true;
-    const counterWeight = new THREE.Mesh(new THREE.BoxGeometry(2.8, 1.3, 1.5), concreteMat);
-    counterWeight.position.x = -3.8;
-    // Tension Stay Rods
-    const stayFront = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 13.5, 6), steelMat);
-    stayFront.rotation.z = Math.PI / 2.3;
-    stayFront.position.set(6.2, 1.8, 0);
-    // Hoist Cable & Suspended Steel Beam
-    const cable = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 7.0, 6), steelMat);
-    cable.position.set(12.2, -3.6, 0);
-    const hookLoad = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.3, 0.4), rebarMat);
-    hookLoad.position.set(12.2, -7.1, 0);
-    craneJibPivot.add(cab, peak, jibBoom, counterWeight, stayFront, cable, hookLoad);
+    const counterWeight = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.2, 1.4), concreteMat);
+    counterWeight.position.x = -3.6;
+    const cable = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 5.2, 6), steelMat);
+    cable.position.set(12.2, -2.7, 0);
+    const hookLoad = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.28, 0.42), rebarMat);
+    hookLoad.position.set(12.2, -5.3, 0);
+    craneJibPivot.add(cab, peak, jibBoom, counterWeight, cable, hookLoad);
     craneGroup.add(craneJibPivot);
     craneGroup.scale.set(1, 0.001, 1);
     craneGroup.visible = false;
     scene.add(craneGroup);
 
-    // ─── SCENE 05: BOTANICAL PALMS, OLIVE TREES, STEPPING-STONE INFINITY POOL ─
+    // ─── SCENE 05: COURTYARD INFINITY POOL, STEPPING PADS, PALMS & BOLLARDS ───
     const landscapeGroup = new THREE.Group();
     scene.add(landscapeGroup);
 
-    const lawn = new THREE.Mesh(new THREE.BoxGeometry(30, 0.14, 24), grassMat);
-    lawn.position.set(0, 0.04, 1.2);
+    const lawn = new THREE.Mesh(new THREE.BoxGeometry(34, 0.14, 26), grassMat);
+    lawn.position.set(0, 0.04, 1.5);
     lawn.receiveShadow = true;
     landscapeGroup.add(lawn);
 
-    const stoneDeck = new THREE.Mesh(new THREE.BoxGeometry(20.5, 0.22, 17.5), travertineMat);
-    stoneDeck.position.set(0, 0.12, 1.8);
+    const stoneDeck = new THREE.Mesh(new THREE.BoxGeometry(23.5, 0.22, 19.5), travertineMat);
+    stoneDeck.position.set(-0.2, 0.12, 1.8);
     stoneDeck.receiveShadow = true;
     landscapeGroup.add(stoneDeck);
 
-    // Infinity Pool + Underwater Cove Strip + Stepping Stones
-    const poolBasin = new THREE.Mesh(new THREE.BoxGeometry(10.6, 0.3, 4.8), travertineMat);
-    poolBasin.position.set(4.5, 0.15, 9.8);
-    const poolWater = new THREE.Mesh(new THREE.BoxGeometry(10.0, 0.33, 4.2), waterMat);
-    poolWater.position.set(4.5, 0.2, 9.8);
+    // Courtyard Infinity Pool nestled in the L-wing junction!
+    const poolBasin = new THREE.Mesh(new THREE.BoxGeometry(10.8, 0.3, 6.4), travertineMat);
+    poolBasin.position.set(-3.0, 0.15, 6.0);
+    const poolWater = new THREE.Mesh(new THREE.BoxGeometry(10.1, 0.33, 5.7), waterMat);
+    poolWater.position.set(-3.0, 0.2, 6.0);
     const poolCove = new THREE.Mesh(new THREE.BoxGeometry(9.6, 0.06, 0.08), ledCoveMat);
-    poolCove.position.set(4.5, 0.22, 7.75);
+    poolCove.position.set(-3.0, 0.23, 3.25);
     landscapeGroup.add(poolBasin, poolWater, poolCove);
 
-    // Floating Travertine Stepping Stones across Pool Edge
-    [-1.2, 0.4, 2.0].forEach((sx) => {
-      const pad = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.36, 1.3), travertineMat);
+    // Floating Travertine Stepping Pads & Poolside Teak Loungers
+    [-6.2, -4.4, -2.6].forEach((sx) => {
+      const pad = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.37, 1.35), travertineMat);
       pad.position.set(sx, 0.2, 9.8);
       pad.castShadow = true;
       landscapeGroup.add(pad);
     });
+    [-0.2, 1.2].forEach((lx) => {
+      const lounger = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.28, 2.0), walnutMat);
+      lounger.position.set(lx, 0.34, 10.6);
+      lounger.castShadow = true;
+      landscapeGroup.add(lounger);
+    });
 
-    // Sculpted Mediterranean Palms & Organic Multi-Branch Trees
+    // Sculpted Date Palms & Hedges
     const trunkMat = new THREE.MeshStandardMaterial({ color: '#4d3b2b', roughness: 0.92 });
     const leafMat = new THREE.MeshStandardMaterial({
       color: '#3f5a38',
@@ -702,30 +797,28 @@ export function ArchitecturalSceneCanvas({
       transparent: true,
       opacity: 0,
     });
-
     const treesGroup = new THREE.Group();
     const palmSpots: [number, number, number][] = [
-      [-11.2, 0, 9.2],
-      [-11.8, 0, 2.2],
-      [11.4, 0, 7.6],
-      [11.6, 0, -3.0],
+      [-12.8, 0, 9.6],
+      [-13.4, 0, 1.2],
+      [11.8, 0, 8.8],
+      [12.2, 0, -4.5],
     ];
     palmSpots.forEach(([px, py, pz], pIdx) => {
       const palm = new THREE.Group();
-      const trunkH = 5.4 + (pIdx % 2) * 0.9;
+      const trunkH = 5.6 + (pIdx % 2) * 1.1;
       const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.26, trunkH, 8), trunkMat);
       trunk.position.y = trunkH / 2;
       trunk.rotation.z = pIdx % 2 === 0 ? 0.06 : -0.05;
       trunk.castShadow = true;
       palm.add(trunk);
 
-      // 8 Arched Fronds radiating from crown
-      for (let f = 0; f < 8; f++) {
+      for (let f = 0; f < 9; f++) {
         const frondGroup = new THREE.Group();
         frondGroup.position.set(pIdx % 2 === 0 ? -0.15 : 0.15, trunkH, 0);
-        frondGroup.rotation.y = (f / 8) * Math.PI * 2;
-        const frond = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.06, 0.55), leafMat);
-        frond.position.set(1.05, 0.15, 0);
+        frondGroup.rotation.y = (f / 9) * Math.PI * 2;
+        const frond = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.06, 0.52), leafMat);
+        frond.position.set(1.1, 0.15, 0);
         frond.rotation.z = -0.28;
         frond.castShadow = true;
         frondGroup.add(frond);
@@ -734,28 +827,16 @@ export function ArchitecturalSceneCanvas({
       palm.position.set(px, py, pz);
       treesGroup.add(palm);
     });
-
-    // Low Manicured Garden Hedges along Entryway
-    [
-      [-6.5, 0.45, 11.4, 4.2, 0.85, 0.9],
-      [11.2, 0.45, 2.0, 1.0, 0.85, 7.5],
-    ].forEach(([hx, hy, hz, hw, hh, hd]) => {
-      const hedge = new THREE.Mesh(new THREE.BoxGeometry(hw, hh, hd), leafMat);
-      hedge.position.set(hx, hy, hz);
-      hedge.castShadow = true;
-      treesGroup.add(hedge);
-    });
-
     treesGroup.scale.set(1, 0.01, 1);
     landscapeGroup.add(treesGroup);
 
-    // Warm Brass Pathway Bollard Lights
+    // Pathway Bollard Lights
     const bollardBodyMat = new THREE.MeshStandardMaterial({ color: '#2b2824', roughness: 0.4 });
-    [-4.6, -2.1, 2.1, 4.6].forEach((bx) => {
+    [-7.8, -5.0, -2.2, 0.6].forEach((bx) => {
       const post = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.55, 0.14), bollardBodyMat);
-      post.position.set(bx, 0.35, 13.4);
+      post.position.set(bx, 0.35, 13.6);
       const lens = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.12, 0.16), ledCoveMat);
-      lens.position.set(bx, 0.58, 13.4);
+      lens.position.set(bx, 0.58, 13.6);
       landscapeGroup.add(post, lens);
     });
     landscapeGroup.visible = false;
@@ -763,15 +844,19 @@ export function ArchitecturalSceneCanvas({
     // ─── GSAP MASTER CINEMATIC TIMELINE (~20.5s) ──────────────────────────────
     const camState = {
       angle: 0.72,
-      radius: 50,
-      height: 28,
-      targetX: 0,
+      radius: 52,
+      height: 27,
       targetY: 0.6,
-      targetZ: 0,
-      elevationDeg: 28,
-      azimuthDeg: 138,
-      darkFade: 1, // 1=pitch dark veil -> 0=open
+      skyDarkness: 1.0,
+      sunsetMix: 0.0,
     };
+
+    const dayZenith = new THREE.Color('#6c86a3');
+    const duskZenith = new THREE.Color('#181f2c');
+    const dayHorizon = new THREE.Color('#e2d2bc');
+    const duskHorizon = new THREE.Color('#c97d42');
+    const dayFog = new THREE.Color('#c6b8a3');
+    const duskFog = new THREE.Color('#2a2018');
 
     const tl = gsap.timeline({
       onUpdate: () => {
@@ -791,11 +876,11 @@ export function ArchitecturalSceneCanvas({
     });
 
     // SCENE 01: Dark Open -> Aerial Plot + Golden Sun Sweep (0 -> 3.3s)
-    tl.to(camState, { darkFade: 0, duration: 1.4, ease: 'power2.out' }, 0)
-      .to(sweepLight, { intensity: 140, duration: 1.4, ease: 'power2.inOut' }, 0.3)
-      .to(sweepLight.position, { x: 30, z: -14, duration: 2.8, ease: 'sine.inOut' }, 0.3)
+    tl.to(camState, { skyDarkness: 0, duration: 1.4, ease: 'power2.out' }, 0)
+      .to(sweepLight, { intensity: 140, duration: 1.3, ease: 'power2.inOut' }, 0.3)
+      .to(sweepLight.position, { x: 32, z: -14, duration: 2.8, ease: 'sine.inOut' }, 0.3)
       .to(sweepLight, { intensity: 0, duration: 0.7 }, 2.5)
-      .to(camState, { angle: 0.95, radius: 36, height: 17, duration: 3.3, ease: 'power1.inOut' }, 0);
+      .to(camState, { angle: 0.96, radius: 37, height: 17, duration: 3.3, ease: 'power1.inOut' }, 0);
 
     // SCENE 02: Excavation, Shoring Piles, Rebar & Concrete Pour (3.3 -> 6.6s)
     tl.call(() => {
@@ -806,94 +891,85 @@ export function ArchitecturalSceneCanvas({
       foundationSlab.visible = true;
     }, undefined, 3.3)
       .to(virginPlot.position, { y: -2.8, duration: 1.2, ease: 'power2.inOut' }, 3.3)
-      .to(virginPlot.scale, { x: 0.78, z: 0.74, duration: 1.1 }, 3.3)
+      .to(virginPlot.scale, { x: 0.82, z: 0.78, duration: 1.1 }, 3.3)
       .to(excavationGroup.position, { y: 0, duration: 1.1, ease: 'power2.out' }, 3.35)
       .to(soilMounds.scale, { y: 1, duration: 1.1, ease: 'power2.out' }, 3.55)
       .to(rebarGroup.scale, { x: 1, z: 1, duration: 1.1, ease: 'power3.out' }, 4.35)
       .to(foundationSlab.scale, { y: 1, duration: 1.3, ease: 'power2.out' }, 5.15)
-      .to(camState, { angle: 1.42, radius: 27, height: 10.5, targetY: 1.2, duration: 3.3, ease: 'sine.inOut' }, 3.3);
+      .to(camState, { angle: 1.44, radius: 29, height: 11, targetY: 1.2, duration: 3.3, ease: 'sine.inOut' }, 3.3);
 
-    // SCENE 03: Structural Concrete Skeleton + Lattice Crane + Scaffolding (6.6 -> 11.2s)
+    // SCENE 03: L-Shaped Structural Frame + Lattice Crane + Scaffolding (6.6 -> 11.2s)
     tl.call(() => {
       craneGroup.visible = true;
       scaffoldingGroup.visible = true;
+      exteriorStairs.visible = true;
     }, undefined, 6.6)
       .to(craneGroup.scale, { y: 1, duration: 0.9, ease: 'power3.out' }, 6.6)
       .to(steelMat, { opacity: 0.9, duration: 0.7 }, 6.8)
-      .to(craneJibPivot.rotation, { y: Math.PI * 1.25, duration: 4.6, ease: 'sine.inOut' }, 6.9)
-      .to(camState, { angle: 2.48, radius: 31, height: 14.5, targetY: 6.4, duration: 4.6, ease: 'sine.inOut' }, 6.6);
+      .to(craneJibPivot.rotation, { y: Math.PI * 1.15, duration: 4.6, ease: 'sine.inOut' }, 6.9)
+      .to(camState, { angle: 2.25, radius: 40, height: 18.5, targetY: 5.5, duration: 4.6, ease: 'sine.inOut' }, 6.6);
 
-    floorObjects.forEach((fl, idx) => {
-      const startAt = 6.8 + idx * 0.78;
+    wings.forEach((wing, idx) => {
+      const startAt = 6.8 + idx * 0.95;
       tl.call(() => {
-        fl.columns.visible = true;
-        fl.beams.visible = true;
-        fl.slab.visible = true;
-        fl.stairs.visible = true;
+        wing.columns.visible = true;
+        wing.beams.visible = true;
+        wing.slab.visible = true;
       }, undefined, startAt)
-        .to(fl.columns.scale, { y: 1, duration: 0.42, ease: 'power2.out' }, startAt)
-        .to(fl.beams.scale, { x: 1, duration: 0.35, ease: 'power2.out' }, startAt + 0.18)
-        .to(fl.slab.scale, { x: 1, z: 1, duration: 0.45, ease: 'power2.out' }, startAt + 0.28);
+        .to(wing.columns.scale, { y: 1, duration: 0.45, ease: 'power2.out' }, startAt)
+        .to(wing.beams.scale, { x: 1, duration: 0.38, ease: 'power2.out' }, startAt + 0.18)
+        .to(wing.slab.scale, { x: 1, z: 1, duration: 0.48, ease: 'power2.out' }, startAt + 0.30);
     });
 
-    // SCENE 04: Architectural Facade, Walnut Soffits, Glass & Warm Cove Glow (11.2 -> 14.8s)
+    // SCENE 04: Architectural Transformation (Travertine, Walnut Soffits, Glass & Cove LEDs) (11.2 -> 14.8s)
     tl.to(steelMat, { opacity: 0, duration: 0.9 }, 11.2)
       .to(craneGroup.position, { y: -25, duration: 1.4, ease: 'power2.in' }, 11.3)
       .call(() => {
         scaffoldingGroup.visible = false;
         craneGroup.visible = false;
         roofCrown.visible = true;
-        floorObjects.forEach((fl) => {
-          fl.facade.visible = true;
-          fl.glass.visible = true;
-          fl.interior.visible = true;
+        wings.forEach((wing) => {
+          wing.facade.visible = true;
+          wing.glass.visible = true;
+          wing.interior.visible = true;
         });
       }, undefined, 11.35)
       .to(travertineMat, { opacity: 1, duration: 1.5, ease: 'power2.out' }, 11.4)
       .to(walnutMat, { opacity: 1, duration: 1.4, ease: 'power2.out' }, 11.5)
       .to(bronzeMat, { opacity: 1, duration: 1.3, ease: 'power2.out' }, 11.6)
-      .to(glassMat, { opacity: 0.78, duration: 1.5, ease: 'power2.out' }, 11.8)
-      .to(interiorRoomMat, { opacity: 0.36, emissiveIntensity: 1.05, duration: 1.5 }, 12.4)
-      .to(ledCoveMat, { opacity: 1, emissiveIntensity: 2.2, duration: 1.4 }, 12.5)
-      .to(interiorGlow, { intensity: 42, duration: 1.5 }, 12.4)
-      .to(lobbyGlow, { intensity: 26, duration: 1.5 }, 12.5)
-      .to(camState, { angle: 3.65, radius: 29, height: 11.2, targetY: 5.8, duration: 3.6, ease: 'sine.inOut' }, 11.2);
+      .to(glassMat, { opacity: 0.72, duration: 1.5, ease: 'power2.out' }, 11.8)
+      .to(interiorRoomMat, { opacity: 0.42, emissiveIntensity: 1.1, duration: 1.5 }, 12.4)
+      .to(ledCoveMat, { opacity: 1, emissiveIntensity: 1.9, duration: 1.4 }, 12.5)
+      .to(mainInteriorLight, { intensity: 36, duration: 1.5 }, 12.4)
+      .to(upperInteriorLight, { intensity: 30, duration: 1.5 }, 12.5)
+      .to(camState, { angle: 3.75, radius: 31, height: 11.5, targetY: 4.5, duration: 3.6, ease: 'sine.inOut' }, 11.2);
 
-    // SCENE 05: Botanical Landscape, Infinity Pool & Golden-Hour Twilight (14.8 -> 18.2s)
+    // SCENE 05: Landscape, Courtyard Pool, Palms & Golden-Hour Dusk Transition (14.8 -> 18.2s)
     tl.call(() => {
       landscapeGroup.visible = true;
     }, undefined, 14.8)
       .to(soilMounds.scale, { y: 0.001, duration: 0.7 }, 14.8)
       .to(grassMat, { opacity: 1, duration: 1.1 }, 14.9)
-      .to(waterMat, { opacity: 0.92, duration: 1.1 }, 15.0)
+      .to(waterMat, { opacity: 0.9, duration: 1.1 }, 15.0)
       .to(leafMat, { opacity: 1, duration: 1.0 }, 15.0)
       .to(treesGroup.scale, { y: 1, duration: 1.3, ease: 'back.out(1.2)' }, 15.0)
-      .to(poolGlow, { intensity: 22, duration: 1.4 }, 15.4)
+      .to(poolGlow, { intensity: 24, duration: 1.4 }, 15.4)
       .to(camState, {
-        elevationDeg: 3.2,
-        azimuthDeg: 192,
+        sunsetMix: 1.0,
         duration: 3.2,
         ease: 'power1.inOut',
-        onUpdate: () => {
-          updateSkyAndEnv(camState.elevationDeg, camState.azimuthDeg, false);
-          sunLight.position.copy(sunVec).multiplyScalar(60);
-          sunLight.color.set('#fff0d4').lerp(
-            new THREE.Color('#e69c4f'),
-            Math.min(1, (28 - camState.elevationDeg) / 24),
-          );
-        },
         onComplete: () => {
-          updateSkyAndEnv(camState.elevationDeg, camState.azimuthDeg, true);
+          if (duskEnvRT) scene.environment = duskEnvRT.texture;
         },
       }, 14.9)
-      .to(camState, { angle: 5.65, radius: 30, height: 9.2, targetY: 5.2, duration: 3.4, ease: 'sine.inOut' }, 14.8);
+      .to(camState, { angle: 5.65, radius: 31, height: 9.0, targetY: 4.2, duration: 3.4, ease: 'sine.inOut' }, 14.8);
 
-    // SCENE 06: Heroic Low-Angle Push-In Over Infinity Pool Reflections (18.2 -> 20.8s)
+    // SCENE 06: Heroic Low-Angle Push-In Across Courtyard Pool (18.2 -> 20.8s)
     tl.to(camState, {
-      angle: 6.18,
-      radius: 23.5,
-      height: 5.8,
-      targetY: 5.8,
+      angle: 6.14,
+      radius: 25.0,
+      height: 5.4,
+      targetY: 4.6,
       duration: 2.6,
       ease: 'power2.out',
     }, 18.2);
@@ -906,32 +982,39 @@ export function ArchitecturalSceneCanvas({
       rafId = requestAnimationFrame(animate);
       const elapsed = clock.getElapsedTime();
 
-      textures.waterNormal.offset.x = elapsed * 0.025;
+      textures.waterNormal.offset.x = elapsed * 0.024;
       textures.waterNormal.offset.y = Math.sin(elapsed * 0.45) * 0.018;
 
-      renderer.toneMappingExposure = Math.max(0.02, 0.92 * (1 - camState.darkFade));
-      const subtleBreath = Math.sin(elapsed * 0.42) * 0.16;
+      skyUniforms.uDarkness.value = camState.skyDarkness;
+      skyUniforms.uZenith.value.copy(dayZenith).lerp(duskZenith, camState.sunsetMix);
+      skyUniforms.uHorizon.value.copy(dayHorizon).lerp(duskHorizon, camState.sunsetMix);
+      (scene.fog as THREE.FogExp2).color.copy(dayFog).lerp(duskFog, camState.sunsetMix);
 
+      sunLight.intensity = (1 - camState.skyDarkness) * (2.4 - camState.sunsetMix * 0.75);
+      sunLight.color.set('#fff0d4').lerp(new THREE.Color('#e69c4f'), camState.sunsetMix);
+      sunLight.position.set(34 - camState.sunsetMix * 16, 28 - camState.sunsetMix * 20, 26 - camState.sunsetMix * 8);
+      hemiLight.intensity = (1 - camState.skyDarkness) * (0.65 - camState.sunsetMix * 0.25);
+
+      const subtleBreath = Math.sin(elapsed * 0.42) * 0.15;
       camera.position.set(
         Math.sin(camState.angle) * camState.radius,
         camState.height + subtleBreath,
         Math.cos(camState.angle) * camState.radius,
       );
-      cameraTarget.set(camState.targetX, camState.targetY, camState.targetZ);
+      cameraTarget.set(0, camState.targetY, 0);
       camera.lookAt(cameraTarget);
 
-      composer.render();
+      renderer.render(scene, camera);
     };
     animate();
 
     const handleResize = () => {
       if (!container) return;
-      const w = container.clientWidth;
-      const h = container.clientHeight;
+      const w = container.clientWidth || window.innerWidth;
+      const h = container.clientHeight || window.innerHeight;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
-      composer.setSize(w, h);
     };
     window.addEventListener('resize', handleResize);
 
@@ -939,9 +1022,9 @@ export function ArchitecturalSceneCanvas({
       window.removeEventListener('resize', handleResize);
       cancelAnimationFrame(rafId);
       tl.kill();
-      envRT?.dispose();
-      pmremGenerator.dispose();
-      composer.dispose();
+      dayEnvRT?.dispose();
+      duskEnvRT?.dispose();
+      pmremGenerator?.dispose();
       scene.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
           obj.geometry.dispose();

@@ -72,15 +72,23 @@ export function CinematicIntro({ onComplete }: { onComplete?: () => void }) {
   const [mounted, setMounted] = useState(false);
   const [visible, setVisible] = useState(false);
   const [webglFailed, setWebglFailed] = useState(false);
+  const [hasPreRenderedFilm, setHasPreRenderedFilm] = useState(false);
   const [stage, setStage] = useState<SceneStageInfo>({ sceneIndex: 0, progress: 0 });
   const [muted, setMuted] = useState(true);
   const [runKey, setRunKey] = useState(0);
 
   const audioRef = useRef<ArchitecturalAmbientAudio | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const finishTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     setMounted(true);
+    // Check if pre-rendered architectural brand film exists in public/videos/
+    fetch('/videos/estora-brand-film.mp4', { method: 'HEAD' })
+      .then((res) => {
+        if (res.ok) setHasPreRenderedFilm(true);
+      })
+      .catch(() => {});
   }, []);
 
   // Initial mount check
@@ -110,14 +118,17 @@ export function CinematicIntro({ onComplete }: { onComplete?: () => void }) {
   // Body scroll lock while cinematic intro is active
   useEffect(() => {
     if (!visible) return;
-    const prev = document.body.style.overflow;
+    const prevOverflow = document.body.style.overflow;
+    const prevGutter = document.documentElement.style.scrollbarGutter;
     document.body.style.overflow = 'hidden';
+    document.documentElement.style.scrollbarGutter = 'auto';
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') handleSkip();
     };
     window.addEventListener('keydown', onKey);
     return () => {
-      document.body.style.overflow = prev;
+      document.body.style.overflow = prevOverflow;
+      document.documentElement.style.scrollbarGutter = prevGutter;
       window.removeEventListener('keydown', onKey);
       if (finishTimerRef.current) window.clearTimeout(finishTimerRef.current);
       audioRef.current?.dispose();
@@ -160,6 +171,11 @@ export function CinematicIntro({ onComplete }: { onComplete?: () => void }) {
   }, [closeIntro]);
 
   const toggleSound = () => {
+    if (hasPreRenderedFilm && videoRef.current) {
+      videoRef.current.muted = !muted;
+      setMuted(!muted);
+      return;
+    }
     if (!audioRef.current) {
       audioRef.current = new ArchitecturalAmbientAudio();
     }
@@ -191,10 +207,37 @@ export function CinematicIntro({ onComplete }: { onComplete?: () => void }) {
             opacity: 0,
             transition: { duration: 0.9, ease: cinematicEase },
           }}
-          className="fixed inset-0 z-[10000] bg-[#090908] text-warm-ivory overflow-hidden select-none"
+          className="fixed inset-0 w-screen h-screen z-[10000] bg-[#090908] text-warm-ivory overflow-hidden select-none"
         >
-          {/* Real-time 3D WebGL Construction Stage or Static Fallback */}
-          {webglFailed ? (
+          {/* Pre-rendered Brand Film Video (when supplied) -> 3D WebGL Fallback -> Static Fallback */}
+          {hasPreRenderedFilm ? (
+            <video
+              ref={videoRef}
+              autoPlay
+              muted={muted}
+              playsInline
+              preload="metadata"
+              poster="/images/properties/hero-villa-new-cairo.jpg"
+              onTimeUpdate={(e) => {
+                const v = e.currentTarget;
+                if (!v.duration) return;
+                const p = Math.min(1, v.currentTime / v.duration);
+                let sceneIdx = 0;
+                if (p < 0.14) sceneIdx = 0;
+                else if (p < 0.30) sceneIdx = 1;
+                else if (p < 0.50) sceneIdx = 2;
+                else if (p < 0.68) sceneIdx = 3;
+                else if (p < 0.84) sceneIdx = 4;
+                else sceneIdx = 5;
+                setStage({ sceneIndex: sceneIdx, progress: p });
+              }}
+              onEnded={handleTimelineComplete}
+              className="absolute inset-0 w-full h-full object-cover"
+            >
+              <source src="/videos/estora-brand-film.webm" type="video/webm" />
+              <source src="/videos/estora-brand-film.mp4" type="video/mp4" />
+            </video>
+          ) : webglFailed ? (
             <div className="absolute inset-0">
               <Image
                 src="/images/properties/hero-villa-new-cairo.jpg"
