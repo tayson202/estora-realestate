@@ -1,12 +1,22 @@
 'use client';
 
+import dynamic from 'next/dynamic';
 import Image from 'next/image';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { Volume2, VolumeX } from 'lucide-react';
 import { useIntroStore, useLocaleStore } from '@/lib/stores';
+import type { FilmStageInfo } from '@/components/intro/StudioConstructionFilm';
 import { cinematicEase } from './variants';
+
+const StudioConstructionFilm = dynamic(
+  () =>
+    import('@/components/intro/StudioConstructionFilm').then(
+      (mod) => mod.StudioConstructionFilm,
+    ),
+  { ssr: false },
+);
 
 interface FilmPhase {
   key: string;
@@ -91,28 +101,25 @@ export function CinematicIntro({ onComplete }: { onComplete?: () => void }) {
 
   const [mounted, setMounted] = useState(false);
   const [visible, setVisible] = useState(false);
-  const [hasPreRenderedFilm, setHasPreRenderedFilm] = useState(false);
+  const hasPreRenderedFilm = process.env.NEXT_PUBLIC_HAS_BRAND_FILM === 'true';
+  const [webglFailed, setWebglFailed] = useState(false);
+  const [runKey, setRunKey] = useState(0);
   const [phaseIndex, setPhaseIndex] = useState(0);
   const [progress, setProgress] = useState(0);
   const [muted, setMuted] = useState(true);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const timerRef = useRef<number | null>(null);
+  const onCompleteRef = useRef(onComplete);
+  onCompleteRef.current = onComplete;
 
   useEffect(() => {
     setMounted(true);
-    if (typeof fetch !== 'undefined') {
-      fetch('/videos/estora-brand-film.mp4', { method: 'HEAD' })
-        .then((res) => {
-          if (res.ok) setHasPreRenderedFilm(true);
-        })
-        .catch(() => {});
-    }
   }, []);
 
   useEffect(() => {
     if (prefersReduced) {
-      onComplete?.();
+      onCompleteRef.current?.();
       return;
     }
     const seen =
@@ -120,35 +127,55 @@ export function CinematicIntro({ onComplete }: { onComplete?: () => void }) {
     if (!seen) {
       setVisible(true);
     } else {
-      onComplete?.();
+      onCompleteRef.current?.();
     }
-  }, [prefersReduced, onComplete]);
+  }, [prefersReduced]);
 
   useEffect(() => {
     if (replayRequested > 0 && !prefersReduced) {
+      if (timerRef.current) window.clearTimeout(timerRef.current);
+      setWebglFailed(false);
       setPhaseIndex(0);
       setProgress(0);
+      setRunKey((k) => k + 1);
       setVisible(true);
     }
   }, [replayRequested, prefersReduced]);
 
   const closeIntro = useCallback(() => {
+    if (timerRef.current) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
     if (typeof window !== 'undefined') {
       sessionStorage.setItem('estora_intro_seen', '1');
     }
     setVisible(false);
-    onComplete?.();
-  }, [onComplete]);
+    onCompleteRef.current?.();
+  }, []);
 
   const handleSkip = useCallback(() => {
-    if (timerRef.current) window.clearTimeout(timerRef.current);
     closeIntro();
   }, [closeIntro]);
 
-  // Restrained editorial reveal timing when offline-rendered MP4 is not yet supplied
+  const handleStageUpdate = useCallback((info: FilmStageInfo) => {
+    setPhaseIndex(info.phaseIndex);
+    setProgress(info.progress);
+  }, []);
+
+  const handleFilmComplete = useCallback(() => {
+    if (timerRef.current) window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(closeIntro, 1400);
+  }, [closeIntro]);
+
+  const handleWebGLUnavailable = useCallback(() => {
+    setWebglFailed(true);
+  }, []);
+
+  // Fallback editorial reveal only when WebGL is unavailable and no pre-rendered MP4 exists
   useEffect(() => {
-    if (!visible || hasPreRenderedFilm) return;
-    setPhaseIndex(5); // Show "BUILT TO BELONG." -> transition to Phase 6 "ESTORA"
+    if (!visible || hasPreRenderedFilm || !webglFailed) return;
+    setPhaseIndex(5);
     setProgress(0.45);
     const t1 = window.setTimeout(() => {
       setPhaseIndex(6);
@@ -162,7 +189,7 @@ export function CinematicIntro({ onComplete }: { onComplete?: () => void }) {
       window.clearTimeout(t1);
       window.clearTimeout(t2);
     };
-  }, [visible, hasPreRenderedFilm, closeIntro]);
+  }, [visible, hasPreRenderedFilm, webglFailed, closeIntro]);
 
   useEffect(() => {
     if (!visible) return;
@@ -209,7 +236,7 @@ export function CinematicIntro({ onComplete }: { onComplete?: () => void }) {
           }}
           className="fixed inset-0 w-screen h-screen z-[10000] bg-deep-black text-warm-ivory overflow-hidden select-none"
         >
-          {/* Native Pre-Rendered Architectural Film (when supplied) or Photoreal Architectural Opening */}
+          {/* Native Pre-Rendered Architectural Film (when supplied), Live Minimal Studio 3D Construction Film, or Static Fallback */}
           {hasPreRenderedFilm ? (
             <video
               ref={videoRef}
@@ -239,6 +266,13 @@ export function CinematicIntro({ onComplete }: { onComplete?: () => void }) {
               <source src="/videos/estora-brand-film.webm" type="video/webm" />
               <source src="/videos/estora-brand-film.mp4" type="video/mp4" />
             </video>
+          ) : !webglFailed ? (
+            <StudioConstructionFilm
+              key={runKey}
+              onStageUpdate={handleStageUpdate}
+              onFilmComplete={handleFilmComplete}
+              onWebGLUnavailable={handleWebGLUnavailable}
+            />
           ) : (
             <motion.div
               initial={{ scale: 1.05, opacity: 0.35 }}
@@ -256,12 +290,12 @@ export function CinematicIntro({ onComplete }: { onComplete?: () => void }) {
             </motion.div>
           )}
 
-          {/* Restrained Architectural Gradient Scrim */}
-          <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-deep-black/85 via-deep-black/20 to-deep-black/45" />
+          {/* Subtle Architectural Scrim for Post-Production Contrast */}
+          <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-deep-black/75 via-transparent to-deep-black/35" />
 
           {/* Top Controls */}
           <div className="relative z-20 flex items-center justify-between px-6 md:px-16 pt-7">
-            <div className="text-[10px] font-semibold uppercase tracking-[0.22em] text-muted-gold">
+            <div className="inline-flex items-center border border-warm-ivory/20 bg-deep-black/55 backdrop-blur-md px-3.5 py-1.5 text-[10px] font-semibold uppercase tracking-[0.22em] text-muted-gold">
               {locale === 'ar' ? activePhase.eyebrowAr : activePhase.eyebrow}
             </div>
 
