@@ -11,6 +11,14 @@ import type {
   ValuationResponse,
 } from '@estora/shared-types';
 import { useAuthStore } from './stores';
+import {
+  FALLBACK_AGENTS,
+  FALLBACK_DEVELOPERS,
+  FALLBACK_LOCATIONS,
+  FALLBACK_PROJECTS,
+  FALLBACK_PROPERTIES,
+  queryFallbackProperties,
+} from './fallbackCatalog';
 
 export const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_URL || '/api/v1';
@@ -119,8 +127,8 @@ export interface PropertyQueryParams {
 }
 
 export const estoraApi = {
-  // Discovery & Catalog
-  listProperties: (params: PropertyQueryParams = {}) => {
+  // Discovery & Catalog (uses live FastAPI service with resilient fallback if backend is unreachable/unseeded)
+  listProperties: async (params: PropertyQueryParams = {}) => {
     const qs = new URLSearchParams();
     Object.entries(params).forEach(([k, v]) => {
       if (v !== undefined && v !== null && v !== '') {
@@ -128,30 +136,101 @@ export const estoraApi = {
       }
     });
     const queryStr = qs.toString();
-    return request<PaginatedResponse<PropertySummary>>(
-      `/properties${queryStr ? `?${queryStr}` : ''}`,
-    );
+    try {
+      return await request<PaginatedResponse<PropertySummary>>(
+        `/properties${queryStr ? `?${queryStr}` : ''}`,
+      );
+    } catch {
+      return queryFallbackProperties(params);
+    }
   },
 
-  getPropertyDetail: (idOrSlug: string) =>
-    request<PropertyDetail & { similar_properties?: PropertySummary[] }>(
-      `/properties/${encodeURIComponent(idOrSlug)}`,
-    ),
+  getPropertyDetail: async (idOrSlug: string) => {
+    try {
+      return await request<PropertyDetail & { similar_properties?: PropertySummary[] }>(
+        `/properties/${encodeURIComponent(idOrSlug)}`,
+      );
+    } catch (err) {
+      const match =
+        FALLBACK_PROPERTIES.find((p) => p.slug === idOrSlug || p.id === idOrSlug) ||
+        FALLBACK_PROPERTIES[0];
+      if (!match) throw err;
+      return {
+        ...match,
+        similar_properties: FALLBACK_PROPERTIES.filter((p) => p.id !== match.id).slice(0, 3),
+      };
+    }
+  },
 
-  listLocations: () => request<LocationZone[]>('/locations'),
-  listProjects: () => request<ProjectSummary[]>('/projects'),
-  getProjectDetail: (idOrSlug: string) =>
-    request<ProjectSummary & { compounds: unknown[]; units: unknown[] }>(
-      `/projects/${encodeURIComponent(idOrSlug)}`,
-    ),
-  listDevelopers: () => request<DeveloperSummary[]>('/developers'),
-  getDeveloperDetail: (idOrSlug: string) =>
-    request<DeveloperSummary & { projects: ProjectSummary[] }>(
-      `/developers/${encodeURIComponent(idOrSlug)}`,
-    ),
-  listAgents: () => request<AgentSummary[]>('/agents'),
-  getAgentDetail: (id: string) =>
-    request<AgentSummary & { listings: PropertySummary[] }>(`/agents/${id}`),
+  listLocations: async () => {
+    try {
+      return await request<LocationZone[]>('/locations');
+    } catch {
+      return FALLBACK_LOCATIONS;
+    }
+  },
+  listProjects: async () => {
+    try {
+      return await request<ProjectSummary[]>('/projects');
+    } catch {
+      return FALLBACK_PROJECTS;
+    }
+  },
+  getProjectDetail: async (idOrSlug: string) => {
+    try {
+      return await request<ProjectSummary & { compounds: unknown[]; units: unknown[] }>(
+        `/projects/${encodeURIComponent(idOrSlug)}`,
+      );
+    } catch (err) {
+      const match =
+        FALLBACK_PROJECTS.find((p) => p.slug === idOrSlug || p.id === idOrSlug) ||
+        FALLBACK_PROJECTS[0];
+      if (!match) throw err;
+      return { ...match, compounds: [], units: [] };
+    }
+  },
+  listDevelopers: async () => {
+    try {
+      return await request<DeveloperSummary[]>('/developers');
+    } catch {
+      return FALLBACK_DEVELOPERS;
+    }
+  },
+  getDeveloperDetail: async (idOrSlug: string) => {
+    try {
+      return await request<DeveloperSummary & { projects: ProjectSummary[] }>(
+        `/developers/${encodeURIComponent(idOrSlug)}`,
+      );
+    } catch (err) {
+      const match =
+        FALLBACK_DEVELOPERS.find((d) => d.slug === idOrSlug || d.id === idOrSlug) ||
+        FALLBACK_DEVELOPERS[0];
+      if (!match) throw err;
+      return {
+        ...match,
+        projects: FALLBACK_PROJECTS.filter((p) => p.developer_id === match.id),
+      };
+    }
+  },
+  listAgents: async () => {
+    try {
+      return await request<AgentSummary[]>('/agents');
+    } catch {
+      return FALLBACK_AGENTS;
+    }
+  },
+  getAgentDetail: async (id: string) => {
+    try {
+      return await request<AgentSummary & { listings: PropertySummary[] }>(`/agents/${id}`);
+    } catch (err) {
+      const match = FALLBACK_AGENTS.find((a) => a.id === id) || FALLBACK_AGENTS[0];
+      if (!match) throw err;
+      return {
+        ...match,
+        listings: FALLBACK_PROPERTIES.filter((p) => p.agent?.id === match.id),
+      };
+    }
+  },
 
   // Authentication
   login: (email: string, password: string) =>

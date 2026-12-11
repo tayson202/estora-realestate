@@ -1,5 +1,7 @@
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
+from threading import Lock
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -33,18 +35,35 @@ from app.modules.subscriptions.router import router as subscriptions_router
 settings = get_settings()
 configure_logging(settings.DEBUG)
 
+_db_init_lock = Lock()
+_db_initialized = False
+
+
+def ensure_db_ready() -> None:
+    """Initializes schema & demo seed lazily if ASGI lifespan was bypassed (e.g. serverless)."""
+    global _db_initialized
+    if _db_initialized:
+        return
+    with _db_init_lock:
+        if _db_initialized:
+            return
+        using_ephemeral_sqlite = bool(
+            os.environ.get("VERCEL") and settings.DATABASE_URL.startswith("sqlite")
+        )
+        if settings.APP_ENV != "production" or using_ephemeral_sqlite:
+            Base.metadata.create_all(bind=engine)
+        if settings.APP_ENV in ("development", "demo") or using_ephemeral_sqlite:
+            db = SessionLocal()
+            try:
+                seed_database(db)
+            finally:
+                db.close()
+        _db_initialized = True
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    # Production relies on Alembic (`alembic upgrade head`) to manage schema and RLS migrations.
-    if settings.APP_ENV != "production":
-        Base.metadata.create_all(bind=engine)
-    if settings.APP_ENV in ("development", "demo"):
-        db = SessionLocal()
-        try:
-            seed_database(db)
-        finally:
-            db.close()
+    ensure_db_ready()
     yield
 
 
@@ -73,6 +92,7 @@ app.add_middleware(
 
 @app.middleware("http")
 async def security_headers_middleware(request: Request, call_next):
+    ensure_db_ready()
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"

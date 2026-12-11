@@ -174,6 +174,13 @@ export function CinematicIntro({ onComplete }: { onComplete?: () => void }) {
     setWebglFailed(true);
   }, []);
 
+  // Safety timeout when pre-rendered video stalls or autoplay is blocked so homepage is never trapped
+  useEffect(() => {
+    if (!visible || !hasPreRenderedFilm) return;
+    const safety = window.setTimeout(closeIntro, 18000);
+    return () => window.clearTimeout(safety);
+  }, [visible, hasPreRenderedFilm, runKey, closeIntro]);
+
   // Fallback editorial reveal only when WebGL is unavailable and no pre-rendered MP4 exists
   useEffect(() => {
     if (!visible || hasPreRenderedFilm || !webglFailed) return;
