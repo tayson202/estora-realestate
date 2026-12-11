@@ -1,7 +1,7 @@
 from functools import lru_cache
 from typing import List
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -64,6 +64,17 @@ class Settings(BaseSettings):
                 return json.loads(v)
             return [item.strip() for item in v.split(",") if item.strip()]
         return list(v) if isinstance(v, (list, tuple)) else ["http://localhost:3000"]
+
+    @model_validator(mode="after")
+    def validate_production_secrets(self) -> "Settings":
+        if self.APP_ENV == "production":
+            insecure_markers = ("dev-only", "change-this", "changeme", "secret-key")
+            key_lower = self.JWT_SECRET_KEY.lower()
+            if len(self.JWT_SECRET_KEY) < 32 or any(m in key_lower for m in insecure_markers):
+                raise ValueError(
+                    "JWT_SECRET_KEY must be a unique >=32-char secret when APP_ENV=production"
+                )
+        return self
 
 
 @lru_cache

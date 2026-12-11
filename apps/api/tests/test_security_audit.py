@@ -1,5 +1,7 @@
 import jwt
+import pytest
 
+from app.core.config import Settings
 from app.core.ssrf import validate_safe_external_url
 
 
@@ -86,3 +88,19 @@ def test_auth_rate_limiter_returns_429_on_flooding(client):
         )
         statuses.append(resp.status_code)
     assert 429 in statuses
+
+
+def test_production_mode_rejects_default_jwt_secret_and_health_reports_db(client):
+    with pytest.raises(ValueError, match="JWT_SECRET_KEY"):
+        Settings(APP_ENV="production", JWT_SECRET_KEY="dev-only-change-in-production")
+
+    prod_cfg = Settings(
+        APP_ENV="production",
+        JWT_SECRET_KEY="x" * 48,
+    )
+    assert prod_cfg.APP_ENV == "production"
+
+    health = client.get("/health")
+    assert health.status_code == 200
+    assert health.json()["status"] == "healthy"
+    assert health.json()["database"] == "connected"

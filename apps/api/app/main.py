@@ -3,9 +3,11 @@ from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
+from sqlalchemy import text
 
 from app.core.config import get_settings
 from app.core.db import SessionLocal, engine
@@ -34,7 +36,9 @@ configure_logging(settings.DEBUG)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    Base.metadata.create_all(bind=engine)
+    # Production relies on Alembic (`alembic upgrade head`) to manage schema and RLS migrations.
+    if settings.APP_ENV != "production":
+        Base.metadata.create_all(bind=engine)
     if settings.APP_ENV in ("development", "demo"):
         db = SessionLocal()
         try:
@@ -44,12 +48,14 @@ async def lifespan(_app: FastAPI):
     yield
 
 
+show_docs = settings.DEBUG or settings.APP_ENV != "production"
+
 app = FastAPI(
     title="ESTORA Luxury Real Estate API",
     version="1.0.0",
     description="AI-Native Luxury Real Estate Platform API for Egypt",
-    docs_url="/docs",
-    redoc_url="/redoc",
+    docs_url="/docs" if show_docs else None,
+    redoc_url="/redoc" if show_docs else None,
     lifespan=lifespan,
 )
 
@@ -98,5 +104,20 @@ app.include_router(ai_router, prefix=api_prefix)
 
 
 @app.get("/health")
-def health_check() -> dict:
-    return {"status": "healthy", "service": "estora-api", "version": "1.0.0"}
+def health_check():
+    db = SessionLocal()
+    try:
+        db.execute(text("SELECT 1"))
+    except Exception:
+        return JSONResponse(
+            status_code=503,
+            content={"status": "unhealthy", "database": "unreachable", "service": "estora-api"},
+        )
+    finally:
+        db.close()
+    return {
+        "status": "healthy",
+        "database": "connected",
+        "service": "estora-api",
+        "version": "1.0.0",
+    }
