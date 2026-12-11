@@ -13,7 +13,22 @@ import type {
 import { useAuthStore } from './stores';
 
 export const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api/v1';
+  process.env.NEXT_PUBLIC_API_URL || '/api/v1';
+
+/**
+ * Resolves the API URL for both browser clients (same-origin `/api/v1` via Vercel
+ * rewrites, or `NEXT_PUBLIC_API_URL` if set) and server functions (runtime Vercel
+ * service binding `process.env.API_URL` -> `/api/v1/...`).
+ */
+export function resolveApiUrl(path: string): string {
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+
+  if (typeof window === 'undefined' && process.env.API_URL) {
+    return new URL(`api/v1${normalizedPath}`, process.env.API_URL).toString();
+  }
+
+  return `${API_BASE_URL}${normalizedPath}`;
+}
 
 export class ApiError extends Error {
   status: number;
@@ -47,7 +62,7 @@ async function request<T>(
     headers.set('Authorization', `Bearer ${token}`);
   }
 
-  const res = await fetch(`${API_BASE_URL}${path}`, {
+  const res = await fetch(resolveApiUrl(path), {
     ...options,
     headers,
     credentials: 'include',

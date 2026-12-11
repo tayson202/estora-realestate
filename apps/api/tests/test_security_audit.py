@@ -104,3 +104,13 @@ def test_production_mode_rejects_default_jwt_secret_and_health_reports_db(client
     assert health.status_code == 200
     assert health.json()["status"] == "healthy"
     assert health.json()["database"] == "connected"
+
+
+def test_vercel_runtime_uses_writable_tmp_and_adds_vercel_cors(monkeypatch):
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.setenv("VERCEL_URL", "estora-preview.vercel.app")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    cfg = Settings(JWT_SECRET_KEY="x" * 48)
+    assert cfg.LOCAL_UPLOAD_DIR == "/tmp/estora-uploads"
+    assert cfg.DATABASE_URL == "sqlite:////tmp/estora_dev.db"
+    assert "https://estora-preview.vercel.app" in cfg.CORS_ORIGINS

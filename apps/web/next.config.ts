@@ -17,6 +17,18 @@ const nextConfig: NextConfig = {
       { protocol: 'https', hostname: '**' },
     ],
   },
+  rewrites: async () => {
+    // On Vercel, top-level vercel.json rewrites route /api/* and /uploads/* to the `api` service.
+    // Outside Vercel, proxy relative /api/* and /uploads/* calls to local/bound FastAPI when NEXT_PUBLIC_API_URL is unset.
+    if (process.env.VERCEL || process.env.NEXT_PUBLIC_API_URL) {
+      return [];
+    }
+    const targetBase = (process.env.API_URL || 'http://127.0.0.1:8000').replace(/\/$/, '');
+    return [
+      { source: '/api/:path*', destination: `${targetBase}/api/:path*` },
+      { source: '/uploads/:path*', destination: `${targetBase}/uploads/:path*` },
+    ];
+  },
   headers: async () => [
     {
       source: '/(.*)',

@@ -1,3 +1,4 @@
+import os
 from functools import lru_cache
 from typing import List
 
@@ -66,7 +67,20 @@ class Settings(BaseSettings):
         return list(v) if isinstance(v, (list, tuple)) else ["http://localhost:3000"]
 
     @model_validator(mode="after")
-    def validate_production_secrets(self) -> "Settings":
+    def configure_vercel_and_validate_secrets(self) -> "Settings":
+        # Vercel deployments use a read-only bundle filesystem; only /tmp is writable.
+        if os.environ.get("VERCEL"):
+            if self.LOCAL_UPLOAD_DIR == "./uploads":
+                self.LOCAL_UPLOAD_DIR = "/tmp/estora-uploads"
+            if self.DATABASE_URL == "sqlite:///./estora_dev.db":
+                self.DATABASE_URL = "sqlite:////tmp/estora_dev.db"
+            for vercel_host_var in ("VERCEL_URL", "VERCEL_PROJECT_PRODUCTION_URL"):
+                host = os.environ.get(vercel_host_var, "").strip()
+                if host:
+                    origin = host if host.startswith("http") else f"https://{host}"
+                    if origin not in self.CORS_ORIGINS:
+                        self.CORS_ORIGINS.append(origin)
+
         if self.APP_ENV == "production":
             insecure_markers = ("dev-only", "change-this", "changeme", "secret-key")
             key_lower = self.JWT_SECRET_KEY.lower()
