@@ -19,13 +19,19 @@ describe('CinematicIntro', () => {
     sessionStorage.clear();
   });
 
-  it('renders live studio construction film from Phase 01 and allows skipping', () => {
+  it('renders pre-rendered architectural brand film from Phase 01 and allows skipping and unmuting', () => {
     const onComplete = vi.fn();
     render(<CinematicIntro onComplete={onComplete} />);
 
     expect(screen.getByRole('dialog')).toBeInTheDocument();
-    expect(screen.getByTestId('mock-studio-film')).toBeInTheDocument();
+    const video = screen.getByTestId('estora-brand-film-video') as HTMLVideoElement;
+    expect(video).toBeInTheDocument();
+    expect(video.getAttribute('src')).toBe('/videos/estora-brand-film.mp4');
     expect(screen.getByText('EVERY LANDMARK STARTS WITH A VISION')).toBeInTheDocument();
+
+    const soundBtn = screen.getByRole('button', { name: 'Unmute film audio' });
+    fireEvent.click(soundBtn);
+    expect(screen.getByRole('button', { name: 'Mute film audio' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByText('Skip Intro'));
     expect(sessionStorage.getItem('estora_intro_seen')).toBe('1');
@@ -43,6 +49,6 @@ describe('CinematicIntro', () => {
     });
     expect(useIntroStore.getState().replayRequested).toBe(before + 1);
     expect(screen.getByRole('dialog')).toBeInTheDocument();
-    expect(screen.getByTestId('mock-studio-film')).toBeInTheDocument();
+    expect(screen.getByTestId('estora-brand-film-video')).toBeInTheDocument();
   });
 });

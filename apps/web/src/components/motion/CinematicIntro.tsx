@@ -101,7 +101,8 @@ export function CinematicIntro({ onComplete }: { onComplete?: () => void }) {
 
   const [mounted, setMounted] = useState(false);
   const [visible, setVisible] = useState(false);
-  const hasPreRenderedFilm = process.env.NEXT_PUBLIC_HAS_BRAND_FILM === 'true';
+  const [videoError, setVideoError] = useState(false);
+  const hasPreRenderedFilm = !videoError;
   const [webglFailed, setWebglFailed] = useState(false);
   const [runKey, setRunKey] = useState(0);
   const [phaseIndex, setPhaseIndex] = useState(0);
@@ -134,6 +135,7 @@ export function CinematicIntro({ onComplete }: { onComplete?: () => void }) {
   useEffect(() => {
     if (replayRequested > 0 && !prefersReduced) {
       if (timerRef.current) window.clearTimeout(timerRef.current);
+      setVideoError(false);
       setWebglFailed(false);
       setPhaseIndex(0);
       setProgress(0);
@@ -236,36 +238,37 @@ export function CinematicIntro({ onComplete }: { onComplete?: () => void }) {
           }}
           className="fixed inset-0 w-screen h-screen z-[10000] bg-deep-black text-warm-ivory overflow-hidden select-none"
         >
-          {/* Native Pre-Rendered Architectural Film (when supplied), Live Minimal Studio 3D Construction Film, or Static Fallback */}
+          {/* Primary Photorealistic Architectural Construction Film, Live 3D Fallback, or Static Fallback */}
           {hasPreRenderedFilm ? (
             <video
+              key={runKey}
               ref={videoRef}
+              data-testid="estora-brand-film-video"
+              src="/videos/estora-brand-film.mp4"
               autoPlay
               muted={muted}
               playsInline
-              preload="metadata"
-              poster="/images/properties/hero-villa-new-cairo.jpg"
+              preload="auto"
+              onError={() => setVideoError(true)}
               onTimeUpdate={(e) => {
                 const v = e.currentTarget;
                 if (!v.duration) return;
                 const p = Math.min(1, v.currentTime / v.duration);
                 setProgress(p);
-                if (p < 0.13) setPhaseIndex(0);
-                else if (p < 0.28) setPhaseIndex(1);
-                else if (p < 0.45) setPhaseIndex(2);
-                else if (p < 0.62) setPhaseIndex(3);
-                else if (p < 0.77) setPhaseIndex(4);
-                else if (p < 0.89) setPhaseIndex(5);
+                if (p < 0.24) setPhaseIndex(0);
+                else if (p < 0.43) setPhaseIndex(1);
+                else if (p < 0.68) setPhaseIndex(2);
+                else if (p < 0.85) setPhaseIndex(3);
+                else if (p < 0.95) setPhaseIndex(5);
                 else setPhaseIndex(6);
               }}
               onEnded={() => {
-                timerRef.current = window.setTimeout(closeIntro, 1400);
+                setProgress(1);
+                setPhaseIndex(6);
+                timerRef.current = window.setTimeout(closeIntro, 2400);
               }}
               className="absolute inset-0 w-full h-full object-cover"
-            >
-              <source src="/videos/estora-brand-film.webm" type="video/webm" />
-              <source src="/videos/estora-brand-film.mp4" type="video/mp4" />
-            </video>
+            />
           ) : !webglFailed ? (
             <StudioConstructionFilm
               key={runKey}
@@ -295,7 +298,7 @@ export function CinematicIntro({ onComplete }: { onComplete?: () => void }) {
 
           {/* Top Controls */}
           <div className="relative z-20 flex items-center justify-between px-6 md:px-16 pt-7">
-            <div className="inline-flex items-center border border-warm-ivory/20 bg-deep-black/55 backdrop-blur-md px-3.5 py-1.5 text-[10px] font-semibold uppercase tracking-[0.22em] text-muted-gold">
+            <div className={isFinalBrand ? 'opacity-0 pointer-events-none' : 'inline-flex items-center border border-warm-ivory/20 bg-deep-black/55 backdrop-blur-md px-3.5 py-1.5 text-[10px] font-semibold uppercase tracking-[0.22em] text-muted-gold transition-opacity duration-500'}>
               {locale === 'ar' ? activePhase.eyebrowAr : activePhase.eyebrow}
             </div>
 
@@ -332,10 +335,10 @@ export function CinematicIntro({ onComplete }: { onComplete?: () => void }) {
               {!isFinalBrand ? (
                 <motion.div
                   key={activePhase.key}
-                  initial={{ opacity: 0, y: 14 }}
+                  initial={{ opacity: 0, y: 10 }}
                   animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -8 }}
-                  transition={{ duration: 0.7, ease: cinematicEase }}
+                  exit={{ opacity: 0, y: -6 }}
+                  transition={{ duration: 0.35, ease: cinematicEase }}
                   className="max-w-2xl space-y-2.5"
                 >
                   <p className="font-serif text-2xl sm:text-3xl md:text-4xl text-warm-ivory tracking-[-0.01em]">
